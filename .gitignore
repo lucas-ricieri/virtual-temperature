@@ -1,0 +1,18 @@
+# Kbuild artifacts
+*.ko
+*.o
+*.mod
+*.mod.c
+*.mod.o
+.*.cmd
+*.symvers
+*.order
+Module.symvers
+modules.order
+.tmp_versions/
+kernel/*.o
+kernel/.*.cmd
+
+# User-space binaries
+user/vtemp_cli
+user/vtemp_stress
