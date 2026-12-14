@@ -1,3 +1,18 @@
+/*
+ * Funcionalidade: arquivos em /proc/vtemp, usados para consultar o estado
+ *                 do sensor e mudar a sua configuração.
+ * Autor(es):      Victor Hugo Brito Silva
+ *                 Lucas Ricieri Siquinelli Pereira
+ * Data:           14/12/2026
+ *
+ * status   só leitura, temperatura atual e configuração
+ * stats    só leitura, estatísticas de uso
+ * history  só leitura, as últimas amostras, uma por linha
+ * config   leitura e escrita, configuração em pares chave=valor (escrita só root)
+ *
+ * Os arquivos de leitura usam seq_file, o recurso padrão do kernel para
+ * gerar texto em /proc sem cuidar de buffer e offset na mão.
+ */
 #include "vtemp_internal.h"
 
 #include <linux/capability.h>
@@ -12,7 +27,11 @@
 
 static struct proc_dir_entry *vtemp_proc_dir;
 
-struct vtemp_config_patch {
+/*
+ * Configurações encontradas em uma escrita em /proc/vtemp/config. Cada
+ * campo has_ diz se aquela chave apareceu no texto.
+ */
+struct vtemp_config_update {
 	bool has_interval;
 	u32  interval_ms;
 	bool has_min;
@@ -23,6 +42,15 @@ struct vtemp_config_patch {
 	u32  step_mc;
 };
 
+/*
+ * Monta o texto de /proc/vtemp/status. Todas as funções show deste
+ * arquivo seguem a convenção do seq_file.
+ *
+ * Parâmetros
+ *   m  seq_file que recebe o texto
+ *   v  posição do iterador, não usada em arquivos com single_open
+ * Retorna 0.
+ */
 static int vtemp_proc_status_show(struct seq_file *m, void *v)
 {
 	struct vtemp_sample cur;
@@ -38,20 +66,21 @@ static int vtemp_proc_status_show(struct seq_file *m, void *v)
 
 	(void)v;
 
-	spin_lock_bh(&vtemp_dev.state_lock);
+	/* Copia o necessário com o lock e formata depois, sem ele */
+	mutex_lock(&vtemp_dev.state_lock);
 	cur = vtemp_dev.current_sample;
 	cfg = vtemp_dev.config;
 	total_seq = vtemp_dev.next_seq;
 	alerts_total = vtemp_dev.stats.alerts_total;
 	active_opens = vtemp_dev.stats.active_opens;
-	spin_unlock_bh(&vtemp_dev.state_lock);
+	mutex_unlock(&vtemp_dev.state_lock);
 
 	hist_count = (total_seq > VTEMP_HISTORY_SIZE) ? VTEMP_HISTORY_SIZE
 						      : (u32)total_seq;
-	vtemp_format_mc(cur.temp_mc, temp_str, sizeof(temp_str));
-	vtemp_format_mc(cfg.min_limit_mc, min_str, sizeof(min_str));
-	vtemp_format_mc(cfg.max_limit_mc, max_str, sizeof(max_str));
-	vtemp_format_mc((s32)cfg.step_mc, step_str, sizeof(step_str));
+	vtemp_format_celsius(cur.temp_mc, temp_str, sizeof(temp_str));
+	vtemp_format_celsius(cfg.min_limit_mc, min_str, sizeof(min_str));
+	vtemp_format_celsius(cfg.max_limit_mc, max_str, sizeof(max_str));
+	vtemp_format_celsius((s32)cfg.step_mc, step_str, sizeof(step_str));
 
 	seq_printf(m, "current_temp:    %s (%d mC)\n", temp_str, cur.temp_mc);
 	seq_printf(m, "alert_state:     %s\n", vtemp_alert_to_str(cur.alert));
@@ -68,12 +97,23 @@ static int vtemp_proc_status_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+/*
+ * Abre /proc/vtemp/status. As outras funções open deste arquivo fazem o
+ * mesmo para o seu arquivo. single_open() liga o arquivo à sua função
+ * show, que gera o texto inteiro de uma vez.
+ *
+ * Parâmetros
+ *   inode  inode do arquivo em /proc, não usado
+ *   file   o arquivo que está sendo aberto
+ * Retorna 0 em caso de sucesso ou ENOMEM.
+ */
 static int vtemp_proc_status_open(struct inode *inode, struct file *file)
 {
 	(void)inode;
 	return single_open(file, vtemp_proc_status_show, NULL);
 }
 
+/* seq_read, seq_lseek e single_release já vêm prontas do seq_file */
 static const struct proc_ops vtemp_proc_status_ops = {
 	.proc_open    = vtemp_proc_status_open,
 	.proc_read    = seq_read,
@@ -81,6 +121,14 @@ static const struct proc_ops vtemp_proc_status_ops = {
 	.proc_release = single_release,
 };
 
+/*
+ * Monta o texto de /proc/vtemp/stats.
+ *
+ * Parâmetros
+ *   m  seq_file que recebe o texto
+ *   v  não usado
+ * Retorna 0.
+ */
 static int vtemp_proc_stats_show(struct seq_file *m, void *v)
 {
 	struct vtemp_stats st;
@@ -90,12 +138,13 @@ static int vtemp_proc_stats_show(struct seq_file *m, void *v)
 
 	(void)v;
 
-	spin_lock_bh(&vtemp_dev.state_lock);
+	/* Copia a struct inteira de uma vez, assim todos os números batem entre si */
+	mutex_lock(&vtemp_dev.state_lock);
 	st = vtemp_dev.stats;
-	spin_unlock_bh(&vtemp_dev.state_lock);
+	mutex_unlock(&vtemp_dev.state_lock);
 
 	seq_printf(m, "total_samples:   %llu\n", (unsigned long long)st.total_samples);
-	seq_printf(m, "timer_samples:   %llu\n", (unsigned long long)st.timer_samples);
+	seq_printf(m, "auto_samples:    %llu\n", (unsigned long long)st.auto_samples);
 	seq_printf(m, "manual_samples:  %llu\n", (unsigned long long)st.manual_samples);
 	seq_printf(m, "alerts_total:    %llu\n", (unsigned long long)st.alerts_total);
 	seq_printf(m, "alerts_low:      %llu\n", (unsigned long long)st.alerts_low);
@@ -107,11 +156,12 @@ static int vtemp_proc_stats_show(struct seq_file *m, void *v)
 	seq_printf(m, "ioctl_ops:       %llu\n", (unsigned long long)st.ioctl_ops);
 
 	if (st.has_minmax && st.total_samples > 0) {
+		/* div_s64 faz a divisão de 64 bits de forma portável */
 		s32 avg_mc = (s32)div_s64(st.sum_temp_mc, (s32)st.total_samples);
 
-		vtemp_format_mc(st.min_observed_mc, min_str, sizeof(min_str));
-		vtemp_format_mc(st.max_observed_mc, max_str, sizeof(max_str));
-		vtemp_format_mc(avg_mc, avg_str, sizeof(avg_str));
+		vtemp_format_celsius(st.min_observed_mc, min_str, sizeof(min_str));
+		vtemp_format_celsius(st.max_observed_mc, max_str, sizeof(max_str));
+		vtemp_format_celsius(avg_mc, avg_str, sizeof(avg_str));
 
 		seq_printf(m, "min_observed:    %s (%d mC)\n",
 			   min_str, st.min_observed_mc);
@@ -128,6 +178,7 @@ static int vtemp_proc_stats_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+/* Abre /proc/vtemp/stats. Mesmos parâmetros e retorno de vtemp_proc_status_open(). */
 static int vtemp_proc_stats_open(struct inode *inode, struct file *file)
 {
 	(void)inode;
@@ -141,6 +192,16 @@ static const struct proc_ops vtemp_proc_stats_ops = {
 	.proc_release = single_release,
 };
 
+/*
+ * Monta o texto de /proc/vtemp/history, da amostra mais antiga para a
+ * mais nova.
+ *
+ * Parâmetros
+ *   m  seq_file que recebe o texto
+ *   v  não usado
+ * Retorna 0 em caso de sucesso ou ENOMEM se não for possível alocar o
+ * buffer da cópia.
+ */
 static int vtemp_proc_history_show(struct seq_file *m, void *v)
 {
 	struct vtemp_sample *snap;
@@ -152,11 +213,13 @@ static int vtemp_proc_history_show(struct seq_file *m, void *v)
 
 	(void)v;
 
+	/* Aloca antes de pegar o lock, porque kmalloc pode dormir */
 	snap = kmalloc_array(VTEMP_HISTORY_SIZE, sizeof(*snap), GFP_KERNEL);
 	if (!snap)
 		return -ENOMEM;
 
-	spin_lock_bh(&vtemp_dev.state_lock);
+	/* Copia o histórico com o lock e formata depois */
+	mutex_lock(&vtemp_dev.state_lock);
 	total = vtemp_dev.next_seq;
 	if (total > VTEMP_HISTORY_SIZE) {
 		start = total - VTEMP_HISTORY_SIZE;
@@ -170,7 +233,7 @@ static int vtemp_proc_history_show(struct seq_file *m, void *v)
 		div_u64_rem(start + (u64)i, VTEMP_HISTORY_SIZE, &slot);
 		snap[i] = vtemp_dev.history[slot];
 	}
-	spin_unlock_bh(&vtemp_dev.state_lock);
+	mutex_unlock(&vtemp_dev.state_lock);
 
 	if (count == 0U) {
 		seq_puts(m, "(historico vazio)\n");
@@ -179,7 +242,7 @@ static int vtemp_proc_history_show(struct seq_file *m, void *v)
 	}
 
 	for (i = 0; i < count; i++) {
-		if (vtemp_format_sample(&snap[i], line, sizeof(line)) > 0)
+		if (vtemp_format_sample_line(&snap[i], line, sizeof(line)) > 0)
 			seq_puts(m, line);
 	}
 
@@ -187,6 +250,7 @@ static int vtemp_proc_history_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+/* Abre /proc/vtemp/history. Mesmos parâmetros e retorno de vtemp_proc_status_open(). */
 static int vtemp_proc_history_open(struct inode *inode, struct file *file)
 {
 	(void)inode;
@@ -200,15 +264,23 @@ static const struct proc_ops vtemp_proc_history_ops = {
 	.proc_release = single_release,
 };
 
+/*
+ * Monta o texto de /proc/vtemp/config, no mesmo formato que ele aceita.
+ *
+ * Parâmetros
+ *   m  seq_file que recebe o texto
+ *   v  não usado
+ * Retorna 0.
+ */
 static int vtemp_proc_config_show(struct seq_file *m, void *v)
 {
 	struct vtemp_config cfg;
 
 	(void)v;
 
-	spin_lock_bh(&vtemp_dev.state_lock);
+	mutex_lock(&vtemp_dev.state_lock);
 	cfg = vtemp_dev.config;
-	spin_unlock_bh(&vtemp_dev.state_lock);
+	mutex_unlock(&vtemp_dev.state_lock);
 
 	seq_printf(m, "interval_ms=%u\n", cfg.interval_ms);
 	seq_printf(m, "min_limit_mc=%d\n", cfg.min_limit_mc);
@@ -218,8 +290,19 @@ static int vtemp_proc_config_show(struct seq_file *m, void *v)
 	return 0;
 }
 
-static int vtemp_parse_config_kv(struct vtemp_config_patch *patch,
-				 const char *key, const char *val)
+/*
+ * Lê um par chave=valor e guarda em update. Cada valor é conferido contra
+ * a sua faixa permitida. Chaves desconhecidas são recusadas.
+ *
+ * Parâmetros
+ *   update  recebe o valor e o seu campo has_
+ *   key     texto antes do sinal de igual
+ *   val     texto depois do sinal de igual
+ * Retorna 0 em caso de sucesso ou EINVAL para chave desconhecida ou
+ * valor inválido.
+ */
+static int vtemp_parse_config_pair(struct vtemp_config_update *update,
+				   const char *key, const char *val)
 {
 	u32 v32;
 	s32 s32_val;
@@ -232,27 +315,27 @@ static int vtemp_parse_config_kv(struct vtemp_config_patch *patch,
 		    v32 < VTEMP_MIN_INTERVAL_MS ||
 		    v32 > VTEMP_MAX_INTERVAL_MS)
 			return -EINVAL;
-		patch->has_interval = true;
-		patch->interval_ms = v32;
+		update->has_interval = true;
+		update->interval_ms = v32;
 	} else if (strcmp(key, "min_limit_mc") == 0) {
 		if (kstrtos32(val, 10, &s32_val) ||
 		    s32_val < VTEMP_ABS_MIN_MC ||
 		    s32_val > VTEMP_ABS_MAX_MC)
 			return -EINVAL;
-		patch->has_min = true;
-		patch->min_limit_mc = s32_val;
+		update->has_min = true;
+		update->min_limit_mc = s32_val;
 	} else if (strcmp(key, "max_limit_mc") == 0) {
 		if (kstrtos32(val, 10, &s32_val) ||
 		    s32_val < VTEMP_ABS_MIN_MC ||
 		    s32_val > VTEMP_ABS_MAX_MC)
 			return -EINVAL;
-		patch->has_max = true;
-		patch->max_limit_mc = s32_val;
+		update->has_max = true;
+		update->max_limit_mc = s32_val;
 	} else if (strcmp(key, "step_mc") == 0) {
 		if (kstrtou32(val, 10, &v32) || v32 > VTEMP_MAX_STEP_MC)
 			return -EINVAL;
-		patch->has_step = true;
-		patch->step_mc = v32;
+		update->has_step = true;
+		update->step_mc = v32;
 	} else {
 		return -EINVAL;
 	}
@@ -260,11 +343,25 @@ static int vtemp_parse_config_kv(struct vtemp_config_patch *patch,
 	return 0;
 }
 
+/*
+ * Trata uma escrita em /proc/vtemp/config, por exemplo
+ * "interval_ms=500 min_limit_mc=17000".
+ * Todos os pares são conferidos primeiro e aplicados juntos no final. Se
+ * qualquer par for inválido, nada muda.
+ *
+ * Parâmetros
+ *   file   o arquivo em /proc, não usado
+ *   ubuf   buffer do usuário com o texto
+ *   count  número de bytes em ubuf, no máximo 256
+ *   ppos   posição no arquivo, não usada
+ * Retorna count em caso de sucesso, EPERM sem root, EFAULT se ubuf for
+ * inválido ou EINVAL para qualquer par inválido.
+ */
 static ssize_t vtemp_proc_config_write(struct file *file, const char __user *ubuf,
 				       size_t count, loff_t *ppos)
 {
 	char kbuf[257];
-	struct vtemp_config_patch patch;
+	struct vtemp_config_update update;
 	struct vtemp_config new_cfg;
 	char *cursor;
 	char *tok;
@@ -273,6 +370,7 @@ static ssize_t vtemp_proc_config_write(struct file *file, const char __user *ubu
 	(void)file;
 	(void)ppos;
 
+	/* A permissão do arquivo é 0644, mas a capacidade também é conferida */
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
@@ -286,7 +384,8 @@ static ssize_t vtemp_proc_config_write(struct file *file, const char __user *ubu
 	if (memchr(kbuf, '\0', count) != NULL)
 		return -EINVAL;
 
-	memset(&patch, 0, sizeof(patch));
+	/* Separa o texto em espaços e quebras de linha e lê cada par */
+	memset(&update, 0, sizeof(update));
 	cursor = kbuf;
 	while ((tok = strsep(&cursor, " \t\r\n")) != NULL) {
 		char *eq;
@@ -299,7 +398,7 @@ static ssize_t vtemp_proc_config_write(struct file *file, const char __user *ubu
 			return -EINVAL;
 
 		*eq = '\0';
-		if (vtemp_parse_config_kv(&patch, tok, eq + 1))
+		if (vtemp_parse_config_pair(&update, tok, eq + 1))
 			return -EINVAL;
 
 		parsed++;
@@ -308,38 +407,39 @@ static ssize_t vtemp_proc_config_write(struct file *file, const char __user *ubu
 	if (parsed == 0)
 		return -EINVAL;
 
-	spin_lock_bh(&vtemp_dev.state_lock);
+	/* Monta a nova configuração numa cópia e confere antes de aplicar */
+	mutex_lock(&vtemp_dev.state_lock);
 	new_cfg = vtemp_dev.config;
-	if (patch.has_interval)
-		new_cfg.interval_ms = patch.interval_ms;
-	if (patch.has_min)
-		new_cfg.min_limit_mc = patch.min_limit_mc;
-	if (patch.has_max)
-		new_cfg.max_limit_mc = patch.max_limit_mc;
-	if (patch.has_step)
-		new_cfg.step_mc = patch.step_mc;
+	if (update.has_interval)
+		new_cfg.interval_ms = update.interval_ms;
+	if (update.has_min)
+		new_cfg.min_limit_mc = update.min_limit_mc;
+	if (update.has_max)
+		new_cfg.max_limit_mc = update.max_limit_mc;
+	if (update.has_step)
+		new_cfg.step_mc = update.step_mc;
 
 	if (new_cfg.min_limit_mc >= new_cfg.max_limit_mc) {
-		spin_unlock_bh(&vtemp_dev.state_lock);
+		mutex_unlock(&vtemp_dev.state_lock);
 		return -EINVAL;
 	}
 
 	vtemp_dev.config = new_cfg;
-	if (patch.has_interval && vtemp_dev.running && !vtemp_dev.shutting_down) {
-		mod_timer(&vtemp_dev.sample_timer,
-			  jiffies + msecs_to_jiffies(new_cfg.interval_ms));
-	}
-	spin_unlock_bh(&vtemp_dev.state_lock);
+	if (update.has_interval)
+		vtemp_schedule_next_sample_locked();
+	mutex_unlock(&vtemp_dev.state_lock);
 
 	return (ssize_t)count;
 }
 
+/* Abre /proc/vtemp/config. Mesmos parâmetros e retorno de vtemp_proc_status_open(). */
 static int vtemp_proc_config_open(struct inode *inode, struct file *file)
 {
 	(void)inode;
 	return single_open(file, vtemp_proc_config_show, NULL);
 }
 
+/* Igual aos outros arquivos, mais o proc_write */
 static const struct proc_ops vtemp_proc_config_ops = {
 	.proc_open    = vtemp_proc_config_open,
 	.proc_read    = seq_read,
@@ -348,6 +448,13 @@ static const struct proc_ops vtemp_proc_config_ops = {
 	.proc_release = single_release,
 };
 
+/*
+ * Cria /proc/vtemp e os seus quatro arquivos.
+ *
+ * Sem parâmetros.
+ * Retorna 0 em caso de sucesso ou ENOMEM. Em caso de falha nada fica
+ * para trás.
+ */
 int vtemp_proc_init(void)
 {
 	struct proc_dir_entry *entry;
@@ -356,6 +463,7 @@ int vtemp_proc_init(void)
 	if (!vtemp_proc_dir)
 		return -ENOMEM;
 
+	/* 0444 é só leitura para todos, 0644 deixa o root escrever */
 	entry = proc_create("status", 0444, vtemp_proc_dir, &vtemp_proc_status_ops);
 	if (!entry)
 		goto err_clean;
@@ -375,11 +483,17 @@ int vtemp_proc_init(void)
 	return 0;
 
 err_clean:
+	/* Remove o diretório e qualquer arquivo já criado dentro dele */
 	remove_proc_subtree(VTEMP_PROC_DIR_NAME, NULL);
 	vtemp_proc_dir = NULL;
 	return -ENOMEM;
 }
 
+/*
+ * Remove /proc/vtemp e tudo o que está dentro.
+ *
+ * Sem parâmetros e sem retorno.
+ */
 void vtemp_proc_exit(void)
 {
 	if (vtemp_proc_dir) {
