@@ -1,3 +1,14 @@
+/*
+ * Funcionalidade: cliente de linha de comando para /dev/vtemp. Cada
+ *                 comando abre o dispositivo, faz um read, write ou ioctl
+ *                 e mostra o resultado.
+ * Autor(es):      Victor Hugo Brito Silva
+ *                 Lucas Ricieri Siquinelli Pereira
+ * Data:           14/12/2026
+ *
+ * Compilar: make user
+ * Executar: ./user/vtemp_cli <comando> [argumentos]   (sem argumentos lista os comandos)
+ */
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
@@ -18,34 +29,59 @@
 
 #define DEV_PATH     "/dev/vtemp"
 
+/* Cores do terminal usadas para destacar o estado de alerta */
 #define ANSI_RESET   "\033[0m"
 #define ANSI_GREEN   "\033[32m"
 #define ANSI_CYAN    "\033[36m"
 #define ANSI_RED     "\033[31m"
 #define ANSI_YELLOW  "\033[33m"
 
+/* Zerada pelo Ctrl+C para parar o laço do monitor */
 static volatile sig_atomic_t keep_running = 1;
 
-static void handle_sig(int sig)
+/*
+ * Tratador de sinal para SIGINT e SIGTERM. Só zera keep_running.
+ *
+ * Parâmetros
+ *   sig  número do sinal, não usado
+ * Sem retorno.
+ */
+static void on_signal(int sig)
 {
 	(void)sig;
 	keep_running = 0;
 }
 
+/*
+ * Instala o tratador para Ctrl+C e kill. SA_RESTART fica de fora de
+ * propósito. Sem ele, um read() dormindo no driver retorna EINTR quando
+ * o sinal chega, e o laço do monitor consegue parar.
+ *
+ * Sem parâmetros e sem retorno.
+ */
 static void install_signal_handlers(void)
 {
 	struct sigaction sa;
 
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = handle_sig;
+	sa.sa_handler = on_signal;
 	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = 0; /* sem SA_RESTART para interromper read() bloqueante */
+	sa.sa_flags = 0;
 
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 }
 
-static void format_mc(__s32 temp_mc, char *buf, size_t size)
+/*
+ * Escreve um valor em mili-graus como texto, então 24500 vira "24.500 C".
+ *
+ * Parâmetros
+ *   temp_mc  temperatura em mili-graus
+ *   buf      buffer de saída
+ *   size     tamanho de buf
+ * Sem retorno.
+ */
+static void format_celsius(__s32 temp_mc, char *buf, size_t size)
 {
 	bool neg = temp_mc < 0;
 	uint32_t abs_mc = neg ? (uint32_t)(-(int64_t)temp_mc) : (uint32_t)temp_mc;
@@ -56,6 +92,13 @@ static void format_mc(__s32 temp_mc, char *buf, size_t size)
 		 abs_mc % 1000U);
 }
 
+/*
+ * Devolve o texto mostrado para um estado de alerta.
+ *
+ * Parâmetros
+ *   alert  valor de enum vtemp_alert_state
+ * Retorna "OK", "ALERT_LOW", "ALERT_HIGH" ou "UNKNOWN".
+ */
 static const char *alert_to_str(__u32 alert)
 {
 	switch (alert) {
@@ -70,6 +113,13 @@ static const char *alert_to_str(__u32 alert)
 	}
 }
 
+/*
+ * Devolve a cor do terminal para um estado de alerta.
+ *
+ * Parâmetros
+ *   alert  valor de enum vtemp_alert_state
+ * Retorna um código de cor ANSI.
+ */
 static const char *alert_to_color(__u32 alert)
 {
 	switch (alert) {
@@ -84,11 +134,18 @@ static const char *alert_to_color(__u32 alert)
 	}
 }
 
+/*
+ * Devolve o texto mostrado para a origem de uma amostra.
+ *
+ * Parâmetros
+ *   source  valor de enum vtemp_sample_source
+ * Retorna "AUTO", "MANUAL" ou "UNKNOWN".
+ */
 static const char *source_to_str(__u32 source)
 {
 	switch (source) {
-	case VTEMP_SRC_TIMER:
-		return "TIMER";
+	case VTEMP_SRC_AUTO:
+		return "AUTO";
 	case VTEMP_SRC_MANUAL:
 		return "MANUAL";
 	default:
@@ -96,6 +153,16 @@ static const char *source_to_str(__u32 source)
 	}
 }
 
+/*
+ * Converte um texto em Celsius, como "38.5", para mili-graus. Aceita
+ * também vírgula como separador decimal. A conferência da faixa fica com
+ * o driver, assim o usuário vê o erro do kernel.
+ *
+ * Parâmetros
+ *   str     texto a converter
+ *   out_mc  recebe o valor em mili-graus
+ * Retorna 0 em caso de sucesso ou -1 para formato inválido.
+ */
 static int parse_celsius_to_mc(const char *str, __s32 *out_mc)
 {
 	const char *p = str;
@@ -164,6 +231,15 @@ static int parse_celsius_to_mc(const char *str, __s32 *out_mc)
 	return 0;
 }
 
+/*
+ * Lê um argumento inteiro positivo.
+ *
+ * Parâmetros
+ *   str      texto a converter
+ *   out_val  recebe o número
+ * Retorna 0 em caso de sucesso ou -1 se str não for um número válido de
+ * 32 bits.
+ */
 static int parse_u32_arg(const char *str, __u32 *out_val)
 {
 	char *end = NULL;
@@ -181,7 +257,14 @@ static int parse_u32_arg(const char *str, __u32 *out_val)
 	return 0;
 }
 
-static const char *errno_to_pt(int err)
+/*
+ * Explica em português os valores de errno que o driver devolve.
+ *
+ * Parâmetros
+ *   err  um valor de errno
+ * Retorna uma mensagem constante.
+ */
+static const char *error_message(int err)
 {
 	switch (err) {
 	case EPERM:
@@ -205,18 +288,32 @@ static const char *errno_to_pt(int err)
 	}
 }
 
-static int open_vtemp(int flags)
+/*
+ * Abre /dev/vtemp e mostra uma mensagem clara se falhar.
+ *
+ * Parâmetros
+ *   flags  flags do open, como O_RDONLY
+ * Retorna o descritor de arquivo ou -1 em caso de erro.
+ */
+static int open_device(int flags)
 {
 	int fd = open(DEV_PATH, flags);
 
 	if (fd < 0) {
 		fprintf(stderr, "Erro ao abrir %s: %s\n",
-			DEV_PATH, errno_to_pt(errno));
+			DEV_PATH, error_message(errno));
 		return -1;
 	}
 	return fd;
 }
 
+/*
+ * Mostra a resposta de VTEMP_IOC_GET_CURRENT, um campo por linha.
+ *
+ * Parâmetros
+ *   rd  a leitura a mostrar
+ * Sem retorno.
+ */
 static void print_reading(const struct vtemp_reading *rd)
 {
 	char temp_str[24];
@@ -226,9 +323,9 @@ static void print_reading(const struct vtemp_reading *rd)
 	unsigned int ts_ms = (unsigned int)(rd->sample.timestamp_ms % 1000ULL);
 	const char *color = alert_to_color(rd->sample.alert);
 
-	format_mc(rd->sample.temp_mc, temp_str, sizeof(temp_str));
-	format_mc(rd->sample.min_limit_mc, min_str, sizeof(min_str));
-	format_mc(rd->sample.max_limit_mc, max_str, sizeof(max_str));
+	format_celsius(rd->sample.temp_mc, temp_str, sizeof(temp_str));
+	format_celsius(rd->sample.min_limit_mc, min_str, sizeof(min_str));
+	format_celsius(rd->sample.max_limit_mc, max_str, sizeof(max_str));
 
 	printf("Sequencia:  #%llu (t=%llu.%03us)\n",
 	       (unsigned long long)rd->sample.seq, ts_s, ts_ms);
@@ -242,11 +339,18 @@ static void print_reading(const struct vtemp_reading *rd)
 	       rd->interval_ms, rd->history_count, VTEMP_HISTORY_SIZE);
 }
 
+/*
+ * Cada função cmd_ implementa um comando e retorna o código de saída do
+ * programa, 0 em caso de sucesso e 1 em qualquer erro.
+ *
+ * "read" chama read() uma vez no modo padrão SNAPSHOT.
+ * Sem parâmetros.
+ */
 static int cmd_read(void)
 {
 	char buf[256];
 	ssize_t n;
-	int fd = open_vtemp(O_RDONLY);
+	int fd = open_device(O_RDONLY);
 
 	if (fd < 0)
 		return 1;
@@ -254,7 +358,7 @@ static int cmd_read(void)
 	n = read(fd, buf, sizeof(buf) - 1);
 	if (n < 0) {
 		fprintf(stderr, "Erro em read(%s): %s\n",
-			DEV_PATH, errno_to_pt(errno));
+			DEV_PATH, error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -265,10 +369,14 @@ static int cmd_read(void)
 	return 0;
 }
 
+/*
+ * "current" obtém os mesmos dados de "read", mas como struct via ioctl.
+ * Sem parâmetros. Retorna 0 ou 1.
+ */
 static int cmd_current(void)
 {
 	struct vtemp_reading rd;
-	int fd = open_vtemp(O_RDONLY);
+	int fd = open_device(O_RDONLY);
 
 	if (fd < 0)
 		return 1;
@@ -276,7 +384,7 @@ static int cmd_current(void)
 	memset(&rd, 0, sizeof(rd));
 	if (ioctl(fd, VTEMP_IOC_GET_CURRENT, &rd) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_GET_CURRENT: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -286,6 +394,13 @@ static int cmd_current(void)
 	return 0;
 }
 
+/*
+ * "history N" pede ao driver as últimas N amostras e mostra uma tabela.
+ *
+ * Parâmetros
+ *   limit_arg  N como texto, ou NULL para todas as amostras
+ * Retorna 0 ou 1.
+ */
 static int cmd_history(const char *limit_arg)
 {
 	struct vtemp_history_req req;
@@ -302,7 +417,7 @@ static int cmd_history(const char *limit_arg)
 		}
 	}
 
-	fd = open_vtemp(O_RDONLY);
+	fd = open_device(O_RDONLY);
 	if (fd < 0)
 		return 1;
 
@@ -311,7 +426,7 @@ static int cmd_history(const char *limit_arg)
 
 	if (ioctl(fd, VTEMP_IOC_GET_HISTORY, &req) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_GET_HISTORY: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -333,9 +448,9 @@ static int cmd_history(const char *limit_arg)
 		unsigned long long ts_s = (unsigned long long)(s->timestamp_ms / 1000ULL);
 		unsigned int ts_ms = (unsigned int)(s->timestamp_ms % 1000ULL);
 
-		format_mc(s->temp_mc, temp_str, sizeof(temp_str));
-		format_mc(s->min_limit_mc, min_str, sizeof(min_str));
-		format_mc(s->max_limit_mc, max_str, sizeof(max_str));
+		format_celsius(s->temp_mc, temp_str, sizeof(temp_str));
+		format_celsius(s->min_limit_mc, min_str, sizeof(min_str));
+		format_celsius(s->max_limit_mc, max_str, sizeof(max_str));
 		snprintf(limits_str, sizeof(limits_str), "[%s, %s]", min_str, max_str);
 
 		printf("#%-5llu %4llu.%03us  %-12s %-23s %s%-11s%s %-8s\n",
@@ -353,6 +468,15 @@ static int cmd_history(const char *limit_arg)
 	return 0;
 }
 
+/*
+ * "inject T" escreve uma temperatura no dispositivo com write(). O valor
+ * é normalizado para 3 casas decimais antes do envio, e depois a nova
+ * leitura é mostrada.
+ *
+ * Parâmetros
+ *   temp_str  temperatura em Celsius como texto
+ * Retorna 0 ou 1.
+ */
 static int cmd_inject(const char *temp_str)
 {
 	__s32 temp_mc = 0;
@@ -375,13 +499,13 @@ static int cmd_inject(const char *temp_str)
 	len = snprintf(payload, sizeof(payload), "%s%u.%03u\n",
 		       neg ? "-" : "", abs_mc / 1000U, abs_mc % 1000U);
 
-	fd = open_vtemp(O_RDWR);
+	fd = open_device(O_RDWR);
 	if (fd < 0)
 		return 1;
 
 	if (write(fd, payload, (size_t)len) < 0) {
 		fprintf(stderr, "Erro em write(%s): %s\n",
-			DEV_PATH, errno_to_pt(errno));
+			DEV_PATH, error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -394,6 +518,13 @@ static int cmd_inject(const char *temp_str)
 	return 0;
 }
 
+/*
+ * "interval MS" muda o intervalo de coleta. Exige root.
+ *
+ * Parâmetros
+ *   ms_str  intervalo em milissegundos como texto
+ * Retorna 0 ou 1.
+ */
 static int cmd_interval(const char *ms_str)
 {
 	__u32 interval_ms = 0;
@@ -404,13 +535,13 @@ static int cmd_interval(const char *ms_str)
 		return 1;
 	}
 
-	fd = open_vtemp(O_RDONLY);
+	fd = open_device(O_RDONLY);
 	if (fd < 0)
 		return 1;
 
 	if (ioctl(fd, VTEMP_IOC_SET_INTERVAL, &interval_ms) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_SET_INTERVAL: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -420,6 +551,14 @@ static int cmd_interval(const char *ms_str)
 	return 0;
 }
 
+/*
+ * "limits MIN MAX" muda os limites de alerta. Exige root.
+ *
+ * Parâmetros
+ *   min_arg  limite inferior em Celsius como texto
+ *   max_arg  limite superior em Celsius como texto
+ * Retorna 0 ou 1.
+ */
 static int cmd_limits(const char *min_arg, const char *max_arg)
 {
 	struct vtemp_limits lim;
@@ -437,34 +576,38 @@ static int cmd_limits(const char *min_arg, const char *max_arg)
 		return 1;
 	}
 
-	fd = open_vtemp(O_RDONLY);
+	fd = open_device(O_RDONLY);
 	if (fd < 0)
 		return 1;
 
 	if (ioctl(fd, VTEMP_IOC_SET_LIMITS, &lim) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_SET_LIMITS: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
 
 	close(fd);
-	format_mc(lim.min_mc, min_str, sizeof(min_str));
-	format_mc(lim.max_mc, max_str, sizeof(max_str));
+	format_celsius(lim.min_mc, min_str, sizeof(min_str));
+	format_celsius(lim.max_mc, max_str, sizeof(max_str));
 	printf("Limites configurados: [%s, %s].\n", min_str, max_str);
 	return 0;
 }
 
+/*
+ * "reset-stats" zera as estatísticas. Exige root.
+ * Sem parâmetros. Retorna 0 ou 1.
+ */
 static int cmd_reset_stats(void)
 {
-	int fd = open_vtemp(O_RDONLY);
+	int fd = open_device(O_RDONLY);
 
 	if (fd < 0)
 		return 1;
 
 	if (ioctl(fd, VTEMP_IOC_RESET_STATS) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_RESET_STATS: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -474,7 +617,16 @@ static int cmd_reset_stats(void)
 	return 0;
 }
 
-static int cmd_stream(__u32 mode)
+/*
+ * "monitor" e "alerts" colocam este arquivo aberto em modo streaming e
+ * chamam read() em laço. Cada read() dorme no driver até chegar uma
+ * amostra nova. O Ctrl+C faz o read() falhar com EINTR e encerra o laço.
+ *
+ * Parâmetros
+ *   mode  VTEMP_STREAM_ALL ou VTEMP_STREAM_ALERTS
+ * Retorna 0 ou 1.
+ */
+static int cmd_monitor(__u32 mode)
 {
 	int fd;
 	char buf[256];
@@ -482,13 +634,13 @@ static int cmd_stream(__u32 mode)
 	keep_running = 1;
 	install_signal_handlers();
 
-	fd = open_vtemp(O_RDONLY);
+	fd = open_device(O_RDONLY);
 	if (fd < 0)
 		return 1;
 
 	if (ioctl(fd, VTEMP_IOC_SET_STREAM, &mode) < 0) {
 		fprintf(stderr, "Erro em VTEMP_IOC_SET_STREAM: %s\n",
-			errno_to_pt(errno));
+			error_message(errno));
 		close(fd);
 		return 1;
 	}
@@ -505,7 +657,7 @@ static int cmd_stream(__u32 mode)
 			if (errno == EINTR)
 				break;
 			fprintf(stderr, "Erro em read(%s): %s\n",
-				DEV_PATH, errno_to_pt(errno));
+				DEV_PATH, error_message(errno));
 			close(fd);
 			return 1;
 		}
@@ -527,6 +679,13 @@ static int cmd_stream(__u32 mode)
 	return 0;
 }
 
+/*
+ * Remove a quebra de linha que o fgets mantém no fim da linha.
+ *
+ * Parâmetros
+ *   s  a string, alterada no próprio lugar
+ * Sem retorno.
+ */
 static void strip_newline(char *s)
 {
 	size_t len = strlen(s);
@@ -535,6 +694,11 @@ static void strip_newline(char *s)
 		s[--len] = '\0';
 }
 
+/*
+ * "menu" oferece os mesmos comandos num laço interativo até o usuário
+ * escolher 0 ou fechar a entrada.
+ * Sem parâmetros. Retorna 0.
+ */
 static int cmd_menu(void)
 {
 	char line[64];
@@ -600,9 +764,9 @@ static int cmd_menu(void)
 			strip_newline(vmax);
 			cmd_limits(vmin, vmax);
 		} else if (strcmp(line, "7") == 0) {
-			cmd_stream(VTEMP_STREAM_ALL);
+			cmd_monitor(VTEMP_STREAM_ALL);
 		} else if (strcmp(line, "8") == 0) {
-			cmd_stream(VTEMP_STREAM_ALERTS);
+			cmd_monitor(VTEMP_STREAM_ALERTS);
 		} else if (strcmp(line, "9") == 0) {
 			cmd_reset_stats();
 		} else {
@@ -613,6 +777,13 @@ static int cmd_menu(void)
 	return 0;
 }
 
+/*
+ * Mostra a lista de comandos.
+ *
+ * Parâmetros
+ *   prog  nome do programa, vindo de argv[0]
+ * Sem retorno.
+ */
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
@@ -631,6 +802,15 @@ static void print_usage(const char *prog)
 		prog, VTEMP_HISTORY_SIZE);
 }
 
+/*
+ * Escolhe o comando a partir do primeiro argumento.
+ *
+ * Parâmetros
+ *   argc  número de argumentos
+ *   argv  os argumentos, argv[1] é o comando
+ * Retorna 0 em caso de sucesso e 1 em caso de erro ou comando
+ * desconhecido.
+ */
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -653,9 +833,9 @@ int main(int argc, char **argv)
 	if (strcmp(argv[1], "reset-stats") == 0 && argc == 2)
 		return cmd_reset_stats();
 	if (strcmp(argv[1], "monitor") == 0 && argc == 2)
-		return cmd_stream(VTEMP_STREAM_ALL);
+		return cmd_monitor(VTEMP_STREAM_ALL);
 	if (strcmp(argv[1], "alerts") == 0 && argc == 2)
-		return cmd_stream(VTEMP_STREAM_ALERTS);
+		return cmd_monitor(VTEMP_STREAM_ALERTS);
 	if (strcmp(argv[1], "menu") == 0 && argc == 2)
 		return cmd_menu();
 

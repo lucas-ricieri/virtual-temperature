@@ -1,3 +1,17 @@
+/*
+ * Funcionalidade: teste de concorrência do driver vtemp. Inicia várias
+ *                 threads que usam /dev/vtemp e /proc/vtemp ao mesmo
+ *                 tempo e depois confere se os números informados pelo
+ *                 kernel estão exatos. Se o driver perder uma atualização
+ *                 ou devolver dados inconsistentes, o teste mostra FALHA
+ *                 e sai com código 1.
+ * Autor(es):      Victor Hugo Brito Silva
+ *                 Lucas Ricieri Siquinelli Pereira
+ * Data:           14/12/2026
+ *
+ * Compilar: make user
+ * Executar: sudo ./user/vtemp_stress [writers|mixed|monitors|all]
+ */
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -20,6 +34,13 @@
 #define PROC_STATS  "/proc/vtemp/stats"
 #define PROC_CONFIG "/proc/vtemp/config"
 
+/*
+ * Dorme pelo tempo indicado.
+ *
+ * Parâmetros
+ *   ms  tempo em milissegundos
+ * Sem retorno.
+ */
 static void sleep_ms(long ms)
 {
 	struct timespec ts;
@@ -29,7 +50,16 @@ static void sleep_ms(long ms)
 	nanosleep(&ts, NULL);
 }
 
-static int proc_read_u64(const char *path, const char *key, unsigned long long *out_val)
+/*
+ * Procura a linha que começa com key num arquivo de /proc e lê o seu número.
+ *
+ * Parâmetros
+ *   path     arquivo a ler
+ *   key      início da linha procurada, por exemplo "write_ops:"
+ *   out_val  recebe o número
+ * Retorna 0 em caso de sucesso ou -1 se o arquivo ou a chave não existir.
+ */
+static int read_proc_value(const char *path, const char *key, unsigned long long *out_val)
 {
 	FILE *fp = fopen(path, "r");
 	char line[256];
@@ -55,7 +85,14 @@ static int proc_read_u64(const char *path, const char *key, unsigned long long *
 	return -1;
 }
 
-static int proc_write_kv(const char *str)
+/*
+ * Escreve texto chave=valor em /proc/vtemp/config.
+ *
+ * Parâmetros
+ *   str  o texto a escrever
+ * Retorna 0 em caso de sucesso ou -1 em caso de erro.
+ */
+static int write_proc_config(const char *str)
 {
 	int fd = open(PROC_CONFIG, O_WRONLY);
 	ssize_t len = (ssize_t)strlen(str);
@@ -69,11 +106,28 @@ static int proc_write_kv(const char *str)
 	return (wr == len) ? 0 : -1;
 }
 
+/*
+ * Envia VTEMP_IOC_SET_INTERVAL.
+ *
+ * Parâmetros
+ *   fd  descritor de /dev/vtemp
+ *   ms  novo intervalo em milissegundos
+ * Retorna 0 em caso de sucesso e -1 em caso de erro.
+ */
 static int set_interval_ioctl(int fd, __u32 ms)
 {
 	return ioctl(fd, VTEMP_IOC_SET_INTERVAL, &ms);
 }
 
+/*
+ * Envia VTEMP_IOC_SET_LIMITS.
+ *
+ * Parâmetros
+ *   fd      descritor de /dev/vtemp
+ *   min_mc  novo limite inferior em mili-graus
+ *   max_mc  novo limite superior em mili-graus
+ * Retorna 0 em caso de sucesso e -1 em caso de erro.
+ */
 static int set_limits_ioctl(int fd, __s32 min_mc, __s32 max_mc)
 {
 	struct vtemp_limits lim = { .min_mc = min_mc, .max_mc = max_mc };
@@ -81,6 +135,10 @@ static int set_limits_ioctl(int fd, __s32 min_mc, __s32 max_mc)
 	return ioctl(fd, VTEMP_IOC_SET_LIMITS, &lim);
 }
 
+/*
+ * Volta a configuração padrão depois dos testes.
+ * Sem parâmetros e sem retorno.
+ */
 static void restore_defaults(void)
 {
 	int fd = open(DEV_PATH, O_RDONLY);
@@ -90,18 +148,32 @@ static void restore_defaults(void)
 		(void)set_limits_ioctl(fd, 18000, 30000);
 		close(fd);
 	}
-	(void)proc_write_kv("step_mc=1500\n");
+	(void)write_proc_config("step_mc=1500\n");
 }
 
-/* ==================== Cenario 1: writers ==================== */
+/*
+ * Cenário 1, writers.
+ * 8 threads escrevem 50 temperaturas cada, ao mesmo tempo. O kernel
+ * precisa contar exatamente 400 amostras manuais. Uma atualização perdida
+ * no driver apareceria como um número menor.
+ */
 
+/* Argumentos de uma thread escritora */
 struct writer_arg {
 	pthread_barrier_t *barrier;
 	int                tid;
 	unsigned int       errors;
 };
 
-static void *writers_worker(void *ptr)
+/*
+ * Corpo de cada thread escritora. Alterna entre uma temperatura alta,
+ * uma baixa e uma normal, 50 escritas no total.
+ *
+ * Parâmetros
+ *   ptr  ponteiro para a struct writer_arg desta thread, errors é atualizado
+ * Retorna NULL.
+ */
+static void *writer_thread(void *ptr)
 {
 	struct writer_arg *arg = ptr;
 	static const char *const temps[3] = { "40.0\n", "5.0\n", "24.0\n" };
@@ -114,6 +186,7 @@ static void *writers_worker(void *ptr)
 		return NULL;
 	}
 
+	/* Espera todas as threads ficarem prontas para começarem juntas */
 	pthread_barrier_wait(arg->barrier);
 
 	for (int i = 0; i < 50; i++) {
@@ -128,6 +201,10 @@ static void *writers_worker(void *ptr)
 	return NULL;
 }
 
+/*
+ * Executa o cenário 1 e confere os contadores em /proc/vtemp/stats.
+ * Sem parâmetros. Retorna 0 se o cenário passou e 1 se falhou.
+ */
 static int run_writers(void)
 {
 	enum { NTHREADS = 8, PER_THREAD = 50 };
@@ -139,7 +216,7 @@ static int run_writers(void)
 	unsigned long long alerts_high = 0;
 	unsigned long long alerts_low = 0;
 	unsigned long long total_samples = 0;
-	unsigned long long timer_samples = 0;
+	unsigned long long auto_samples = 0;
 	unsigned int total_errors = 0;
 	int ctrl_fd;
 
@@ -165,7 +242,7 @@ static int run_writers(void)
 		args[i].barrier = &barrier;
 		args[i].tid = i;
 		args[i].errors = 0;
-		pthread_create(&threads[i], NULL, writers_worker, &args[i]);
+		pthread_create(&threads[i], NULL, writer_thread, &args[i]);
 	}
 
 	for (int i = 0; i < NTHREADS; i++) {
@@ -174,27 +251,33 @@ static int run_writers(void)
 	}
 	pthread_barrier_destroy(&barrier);
 
-	if (proc_read_u64(PROC_STATS, "manual_samples:", &manual_samples) != 0 ||
-	    proc_read_u64(PROC_STATS, "write_ops:", &write_ops) != 0 ||
-	    proc_read_u64(PROC_STATS, "alerts_high:", &alerts_high) != 0 ||
-	    proc_read_u64(PROC_STATS, "alerts_low:", &alerts_low) != 0 ||
-	    proc_read_u64(PROC_STATS, "total_samples:", &total_samples) != 0 ||
-	    proc_read_u64(PROC_STATS, "timer_samples:", &timer_samples) != 0) {
+	if (read_proc_value(PROC_STATS, "manual_samples:", &manual_samples) != 0 ||
+	    read_proc_value(PROC_STATS, "write_ops:", &write_ops) != 0 ||
+	    read_proc_value(PROC_STATS, "alerts_high:", &alerts_high) != 0 ||
+	    read_proc_value(PROC_STATS, "alerts_low:", &alerts_low) != 0 ||
+	    read_proc_value(PROC_STATS, "total_samples:", &total_samples) != 0 ||
+	    read_proc_value(PROC_STATS, "auto_samples:", &auto_samples) != 0) {
 		fprintf(stderr, "FALHA: nao foi possivel ler %s\n", PROC_STATS);
 		return 1;
 	}
 
 	printf("  errors=%u manual_samples=%llu write_ops=%llu alerts_high=%llu alerts_low=%llu\n",
 	       total_errors, manual_samples, write_ops, alerts_high, alerts_low);
-	printf("  total_samples=%llu (timer=%llu + manual=%llu)\n",
-	       total_samples, timer_samples, manual_samples);
+	printf("  total_samples=%llu (auto=%llu + manual=%llu)\n",
+	       total_samples, auto_samples, manual_samples);
 
+	/*
+	 * Cada thread escreve 40.0 dezessete vezes e 5.0 dezessete vezes,
+	 * então há pelo menos 8 * 17 = 136 alertas de cada tipo. Amostras
+	 * automáticas podem somar alguns a mais, por isso a conferência usa
+	 * "pelo menos".
+	 */
 	if (total_errors != 0 ||
 	    manual_samples != (unsigned long long)(NTHREADS * PER_THREAD) ||
 	    write_ops != (unsigned long long)(NTHREADS * PER_THREAD) ||
 	    alerts_high < 136ULL ||
 	    alerts_low < 132ULL ||
-	    total_samples != timer_samples + manual_samples) {
+	    total_samples != auto_samples + manual_samples) {
 		fprintf(stderr, "FALHA [writers]: inconsistencia nos contadores!\n");
 		return 1;
 	}
@@ -203,8 +286,15 @@ static int run_writers(void)
 	return 0;
 }
 
-/* ==================== Cenario 2: mixed ==================== */
+/*
+ * Cenário 2, mixed.
+ * Leitoras, escritoras e threads que mudam a configuração rodam juntas
+ * por 2 segundos. As leitoras conferem se cada resposta é consistente. Os
+ * limites precisam ter sempre o mínimo abaixo do máximo, e o histórico
+ * precisa estar sempre em ordem.
+ */
 
+/* Estado compartilhado pelas threads do cenário 2 */
 struct mixed_ctx {
 	atomic_bool stop;
 	atomic_uint errors;
@@ -213,7 +303,14 @@ struct mixed_ctx {
 	atomic_uint reconfigs_ok;
 };
 
-static int drain_proc_file(const char *path)
+/*
+ * Lê um arquivo até o fim e descarta o conteúdo.
+ *
+ * Parâmetros
+ *   path  arquivo a ler
+ * Retorna 0 em caso de sucesso ou -1 em caso de erro.
+ */
+static int read_whole_file(const char *path)
 {
 	int fd = open(path, O_RDONLY);
 	char buf[1024];
@@ -227,7 +324,17 @@ static int drain_proc_file(const char *path)
 	return (n < 0) ? -1 : 0;
 }
 
-static void *mixed_reader(void *ptr)
+/*
+ * As três threads mixed_ abaixo compartilham uma struct mixed_ctx e rodam
+ * até ctx->stop ser ligado. Elas contam sucessos e erros nessa struct.
+ *
+ * Parâmetros
+ *   ptr  ponteiro para a struct mixed_ctx compartilhada
+ * Retorna NULL.
+ *
+ * Esta leitora usa todas as formas de ler o sensor e confere cada resposta.
+ */
+static void *mixed_reader_thread(void *ptr)
 {
 	struct mixed_ctx *ctx = ptr;
 
@@ -267,8 +374,8 @@ static void *mixed_reader(void *ptr)
 
 		close(fd);
 
-		if (drain_proc_file(PROC_STATUS) != 0 ||
-		    drain_proc_file(PROC_STATS) != 0)
+		if (read_whole_file(PROC_STATUS) != 0 ||
+		    read_whole_file(PROC_STATS) != 0)
 			atomic_fetch_add(&ctx->errors, 1U);
 
 		atomic_fetch_add(&ctx->reads_ok, 1U);
@@ -277,7 +384,8 @@ static void *mixed_reader(void *ptr)
 	return NULL;
 }
 
-static void *mixed_writer(void *ptr)
+/* Injeta temperaturas normais sem parar. Mesmo parâmetro e retorno da anterior. */
+static void *mixed_writer_thread(void *ptr)
 {
 	struct mixed_ctx *ctx = ptr;
 	int fd = open(DEV_PATH, O_WRONLY);
@@ -302,7 +410,8 @@ static void *mixed_writer(void *ptr)
 	return NULL;
 }
 
-static void *mixed_reconfig(void *ptr)
+/* Alterna entre dois conjuntos de intervalo e limites. Mesmo parâmetro e retorno. */
+static void *mixed_reconfig_thread(void *ptr)
 {
 	struct mixed_ctx *ctx = ptr;
 	int fd = open(DEV_PATH, O_RDONLY);
@@ -330,6 +439,10 @@ static void *mixed_reconfig(void *ptr)
 	return NULL;
 }
 
+/*
+ * Executa o cenário 2 por 2 segundos e confere se nenhuma thread viu erro.
+ * Sem parâmetros. Retorna 0 se o cenário passou e 1 se falhou.
+ */
 static int run_mixed(void)
 {
 	struct mixed_ctx ctx;
@@ -346,11 +459,11 @@ static int run_mixed(void)
 	atomic_init(&ctx.reconfigs_ok, 0U);
 
 	for (int i = 0; i < 4; i++)
-		pthread_create(&readers[i], NULL, mixed_reader, &ctx);
+		pthread_create(&readers[i], NULL, mixed_reader_thread, &ctx);
 	for (int i = 0; i < 2; i++)
-		pthread_create(&writers[i], NULL, mixed_writer, &ctx);
+		pthread_create(&writers[i], NULL, mixed_writer_thread, &ctx);
 	for (int i = 0; i < 2; i++)
-		pthread_create(&reconfigs[i], NULL, mixed_reconfig, &ctx);
+		pthread_create(&reconfigs[i], NULL, mixed_reconfig_thread, &ctx);
 
 	sleep_ms(2000);
 	atomic_store(&ctx.stop, true);
@@ -380,8 +493,15 @@ static int run_mixed(void)
 	return 0;
 }
 
-/* ==================== Cenario 3: monitors ==================== */
+/*
+ * Cenário 3, monitors.
+ * 4 threads dormem em read() esperando amostras, duas no modo ALL e duas
+ * no modo ALERTS. Depois a thread principal injeta 15 amostras, 10 delas
+ * com alerta. Cada monitor precisa receber exatamente o que o seu modo
+ * permite.
+ */
 
+/* Argumentos e resultados de uma thread monitora */
 struct monitor_arg {
 	pthread_barrier_t *barrier;
 	__u32              mode;
@@ -390,7 +510,16 @@ struct monitor_arg {
 	unsigned int       errors;
 };
 
-static void *monitors_worker(void *ptr)
+/*
+ * Corpo de cada thread monitora. Lê o número esperado de amostras e
+ * confere o tipo delas.
+ *
+ * Parâmetros
+ *   ptr  ponteiro para a struct monitor_arg desta thread, received e
+ *        errors são atualizados
+ * Retorna NULL.
+ */
+static void *monitor_thread(void *ptr)
 {
 	struct monitor_arg *arg = ptr;
 	int fd = open(DEV_PATH, O_RDONLY);
@@ -426,6 +555,11 @@ static void *monitors_worker(void *ptr)
 	return NULL;
 }
 
+/*
+ * Executa o cenário 3. Inicia os monitores, injeta 15 amostras e confere
+ * o que cada monitor recebeu.
+ * Sem parâmetros. Retorna 0 se o cenário passou e 1 se falhou.
+ */
 static int run_monitors(void)
 {
 	enum { NMON = 4 };
@@ -442,7 +576,7 @@ static int run_monitors(void)
 		perror("open /dev/vtemp");
 		return 1;
 	}
-	/* Intervalo longo para isolar exatamente as 15 amostras injetadas */
+	/* Intervalo longo, assim só as 15 amostras injetadas chegam durante o teste */
 	if (set_limits_ioctl(ctrl_fd, 18000, 30000) < 0 ||
 	    set_interval_ioctl(ctrl_fd, 60000U) < 0) {
 		perror("configurando monitors");
@@ -458,11 +592,11 @@ static int run_monitors(void)
 		args[i].expected = (i < 2) ? 15 : 10;
 		args[i].received = 0;
 		args[i].errors = 0;
-		pthread_create(&threads[i], NULL, monitors_worker, &args[i]);
+		pthread_create(&threads[i], NULL, monitor_thread, &args[i]);
 	}
 
 	pthread_barrier_wait(&barrier);
-	sleep_ms(50); /* garante monitores suspensos em wait_event_interruptible */
+	sleep_ms(50); /* dá tempo dos monitores dormirem em read() */
 
 	wr_fd = open(DEV_PATH, O_WRONLY);
 	if (wr_fd < 0) {
@@ -471,6 +605,7 @@ static int run_monitors(void)
 		return 1;
 	}
 
+	/* 5 temperaturas altas, 5 baixas e 5 normais */
 	for (int i = 0; i < 15; i++) {
 		const char *val;
 
@@ -515,6 +650,14 @@ static int run_monitors(void)
 	return 0;
 }
 
+/*
+ * Executa um cenário ou todos e depois restaura a configuração padrão.
+ *
+ * Parâmetros
+ *   argc  número de argumentos
+ *   argv  argv[1] diz o cenário, o padrão é all
+ * Retorna 0 se todos os cenários passaram e 1 caso contrário.
+ */
 int main(int argc, char **argv)
 {
 	const char *mode = (argc >= 2) ? argv[1] : "all";
