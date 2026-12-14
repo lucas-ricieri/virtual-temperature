@@ -1,0 +1,577 @@
+% Relatório técnico do trabalho final de Sistemas Operacionais (BCC5002).
+% Baseado no modelo abnTeX2 de relatório técnico (ABNT NBR 10719:2011)
+% adaptado por Rodrigo Campiolo para as disciplinas do BCC da UTFPR-CM.
+%
+% Compilar: latexmk -pdf relatorio.tex
+
+\documentclass[
+	12pt,
+	oneside,
+	a4paper,
+	english,
+	brazil,
+	]{pacotes/abntex2}
+
+% ---
+% Pacotes fundamentais
+% ---
+\usepackage{cmap}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{indentfirst}
+\usepackage{color}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{tabularx}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+
+% ---
+% Citações
+% ---
+\usepackage[brazilian,hyperpageref]{backref}
+\usepackage[alf]{pacotes/abntex2cite}
+% O estilo ABNT antigo usa este comando nas URLs das referências
+\providecommand{\htmladdnormallink}[2]{$<$\url{#2}$>$}
+
+\renewcommand{\backrefpagesname}{Citado na(s) página(s):~}
+\renewcommand{\backref}{}
+\renewcommand*{\backrefalt}[4]{
+	\ifcase #1 %
+		Nenhuma citação no texto.%
+	\or
+		Citado na página #2.%
+	\else
+		Citado #1 vezes nas páginas #2.%
+	\fi}%
+
+% ---
+% Listagens de código
+% ---
+\definecolor{cinzacomentario}{RGB}{90,90,90}
+\renewcommand{\lstlistingname}{Código}
+\lstset{
+	language=C,
+	basicstyle=\ttfamily\footnotesize,
+	commentstyle=\color{cinzacomentario}\itshape,
+	keywordstyle=\bfseries,
+	numbers=left,
+	numberstyle=\tiny,
+	numbersep=6pt,
+	frame=single,
+	breaklines=true,
+	tabsize=8,
+	captionpos=t,
+	xleftmargin=1.5em,
+	framexleftmargin=1.5em,
+	literate={á}{{\'a}}1 {à}{{\`a}}1 {ã}{{\~a}}1 {â}{{\^a}}1 {é}{{\'e}}1
+	         {ê}{{\^e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ô}{{\^o}}1 {õ}{{\~o}}1
+	         {ú}{{\'u}}1 {ç}{{\c c}}1 {Á}{{\'A}}1 {É}{{\'E}}1 {Ç}{{\c C}}1
+}
+
+% ---
+% Dados da capa e da folha de rosto
+% ---
+\titulo{Driver de dispositivo virtual para o kernel Linux: \\ sensor virtual de temperatura}
+\autor{Lucas Ricieri Siquinelli Pereira \\ Victor Hugo Brito Silva}
+\local{Campo Mourão}
+\data{Dezembro / 2026}
+\instituicao{%
+  Universidade Tecnológica Federal do Paraná -- UTFPR
+  \par
+  Departamento Acadêmico de Computação -- DACOM
+  \par
+  Bacharelado em Ciência da Computação -- BCC
+  \par
+  Sistemas Operacionais -- BCC5002
+}
+\tipotrabalho{Relatório técnico}
+\preambulo{Relatório técnico do trabalho final da disciplina de Sistemas Operacionais (BCC5002) do Bacharelado em Ciência da Computação da Universidade Tecnológica Federal do Paraná, câmpus Campo Mourão.}
+
+\definecolor{blue}{RGB}{41,5,195}
+\makeatletter
+\hypersetup{
+	pdftitle={\@title},
+	pdfauthor={\@author},
+	pdfsubject={\imprimirpreambulo},
+	pdfcreator={LaTeX with abnTeX2},
+	pdfkeywords={kernel}{driver}{linux}{sistemas operacionais},
+	colorlinks=true,
+	linkcolor=blue,
+	citecolor=blue,
+	filecolor=magenta,
+	urlcolor=blue,
+	bookmarksdepth=4
+}
+\makeatother
+
+\setlength{\parindent}{1.3cm}
+\setlength{\parskip}{0.2cm}
+\renewcommand*\thesection{\arabic{section}}
+
+% Capa com o cabeçalho pedido nas normas da disciplina
+\makeatletter
+\renewcommand{\imprimircapa}{%
+  \begin{capa}%
+    \center
+    {\large\imprimirinstituicao\par}
+    \vfill
+    {\ABNTEXchapterfont\bfseries\LARGE\imprimirtitulo\par}
+    \vfill
+    {\large\imprimirautor\par}
+    \vfill
+    {\large\imprimirlocal\par}
+    {\large\imprimirdata\par}
+    \vspace*{1cm}
+  \end{capa}}
+\makeatother
+
+% Figura com captura de tela, sempre na largura do texto para manter a
+% mesma escala de fonte em todas as capturas.
+\newcommand{\captura}[3]{%
+  \begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/#1}
+  \caption{#2}
+  \label{#3}
+  \end{figure}}
+
+% Trecho de código ou nome de arquivo no texto
+\newcommand{\cod}[1]{\texttt{#1}}
+% Permite quebrar URLs e nomes longos em qualquer hífen ou ponto
+\def\UrlBreaks{\do\.\do\-\do\/}
+
+% Espaço para os números de dois dígitos nas listas de figuras e tabelas
+\cftsetindents{figure}{0em}{5.4em}
+\cftsetindents{table}{0em}{5.4em}
+
+\begin{document}
+
+\frenchspacing
+
+% ----------------------------------------------------------
+% ELEMENTOS PRÉ-TEXTUAIS
+% ----------------------------------------------------------
+\imprimircapa
+\imprimirfolhaderosto
+
+\begin{resumo}
+Este relatório descreve o desenvolvimento e a validação de um driver de dispositivo virtual para o kernel Linux, implementado como módulo carregável e chamado \cod{vtemp}, que simula um sensor de temperatura. O módulo gera amostras periódicas por meio de uma \textit{workqueue}, classifica cada leitura em relação a limites configuráveis, mantém um histórico circular das últimas 64 amostras e contabiliza estatísticas de uso. A comunicação com o espaço de usuário ocorre pelo arquivo de dispositivo \cod{/dev/vtemp}, que oferece as operações \cod{open}, \cod{release}, \cod{read}, \cod{write} e seis comandos \cod{ioctl}, e por quatro arquivos em \cod{/proc/vtemp}, destinados à consulta de estado e à configuração. A consistência sob acesso concorrente é garantida por um \textit{mutex}, e os leitores que aguardam novas amostras dormem em uma fila de espera do kernel. Os testes foram executados em uma máquina virtual do VirtualBox com Ubuntu 24.04.5 LTS e kernel 6.8, utilizando um programa de linha de comando e um programa de testes de estresse com múltiplas threads. Todos os cenários foram aprovados, os contadores do kernel coincidiram exatamente com o número de operações realizadas e o módulo foi removido sem deixar recursos residuais.
+
+\vspace{\onelineskip}
+
+\noindent
+\textbf{Palavras-chave}: kernel Linux. driver de dispositivo. módulo carregável. concorrência. procfs.
+\end{resumo}
+
+\pdfbookmark[0]{\listfigurename}{lof}
+\listoffigures*
+\cleardoublepage
+
+\pdfbookmark[0]{\listtablename}{lot}
+\listoftables*
+\cleardoublepage
+
+\begin{siglas}
+  \item[API] \textit{Application Programming Interface}
+  \item[CLI] \textit{Command Line Interface}
+  \item[CPU] \textit{Central Processing Unit}
+  \item[LKM] \textit{Loadable Kernel Module}
+  \item[OVA] \textit{Open Virtualization Archive}
+  \item[RAM] \textit{Random Access Memory}
+  \item[SSH] \textit{Secure Shell}
+  \item[WSL] \textit{Windows Subsystem for Linux}
+\end{siglas}
+
+\pdfbookmark[0]{\contentsname}{toc}
+\tableofcontents*
+\cleardoublepage
+
+% ----------------------------------------------------------
+% ELEMENTOS TEXTUAIS
+% ----------------------------------------------------------
+\textual
+\SingleSpacing
+
+\makeatletter
+\renewcommand{\chapter}{\@gobbletwo}
+\makeatother
+
+\section{Introdução}
+\label{sec:introducao}
+
+Os drivers de dispositivo formam a camada do sistema operacional responsável por traduzir as requisições genéricas dos programas em operações específicas de cada periférico, de modo que as aplicações possam usar discos, teclados ou sensores por meio da mesma interface de arquivos, sem conhecer os detalhes do hardware \cite{tanenbaum2016}. No Linux, essa camada pode ser estendida em tempo de execução por módulos carregáveis (LKM), que são inseridos e removidos do kernel sem a necessidade de recompilá-lo ou de reiniciar a máquina \cite{corbet2005}. Escrever um módulo desse tipo exige lidar diretamente com questões que, no espaço de usuário, ficam escondidas pelo sistema operacional, como a cópia segura de dados entre espaços de endereçamento, o controle de concorrência entre processos e a liberação correta de todos os recursos alocados.
+
+Este trabalho apresenta o \cod{vtemp}, um driver de dispositivo de caractere que simula um sensor de temperatura. Como não existe um sensor físico, o próprio módulo gera leituras periódicas que variam de forma aleatória em torno de uma temperatura ambiente, compara cada leitura com limites mínimo e máximo e sinaliza alertas quando um limite é ultrapassado. A escolha de um dispositivo virtual permitiu concentrar o esforço nos mecanismos do kernel, mantendo um comportamento fácil de observar e de verificar nos testes.
+
+O objetivo do trabalho foi implementar e validar um módulo que atendesse aos dez requisitos do enunciado, entre eles a interface em \cod{/proc}, o arquivo de dispositivo em \cod{/dev}, ao menos três comandos \cod{ioctl}, a consistência sob acesso concorrente e a remoção limpa do módulo. O código-fonte está disponível no repositório do projeto \cite{repositorio}.
+
+O restante do relatório está organizado da seguinte forma: a Seção~\ref{sec:descricao} descreve a atividade e os requisitos, enquanto a Seção~\ref{sec:metodos} apresenta a fundamentação teórica, os materiais, a arquitetura e a implementação do módulo, além dos procedimentos de teste. Os resultados obtidos são mostrados e discutidos na Seção~\ref{sec:resultados}, e as conclusões encerram o texto na Seção~\ref{sec:conclusao}.
+
+\section{Descrição da atividade}
+\label{sec:descricao}
+
+A atividade consistiu em desenvolver, na linguagem C, um driver de dispositivo virtual para o Linux na forma de módulo carregável, acompanhado de um programa de usuário que o utilize. O trabalho foi realizado em dupla, e o código foi mantido em um repositório Git com contribuições dos dois integrantes. O enunciado estabelece os seguintes requisitos:
+
+\begin{enumerate}
+	\item ser um módulo carregável do kernel;
+	\item oferecer uma interface em \cod{/proc} para configuração e consulta de estado;
+	\item criar um arquivo de dispositivo em \cod{/dev};
+	\item implementar as operações \cod{open}, \cod{release}, \cod{read} e \cod{write};
+	\item implementar ao menos três comandos \cod{ioctl};
+	\item fornecer um programa em C, no espaço de usuário, que utilize o dispositivo;
+	\item manter a consistência dos dados sob acesso concorrente;
+	\item tratar erros e validar parâmetros;
+	\item manter estatísticas de uso;
+	\item liberar corretamente todos os recursos quando o módulo for removido.
+\end{enumerate}
+
+O dispositivo escolhido foi um sensor de temperatura. Depois de carregado, o módulo produz uma amostra a cada intervalo configurável, que por padrão é de um segundo. Cada amostra recebe um número de sequência, um instante de tempo, a temperatura, os limites vigentes, a origem (automática ou manual) e um estado de alerta, que pode ser normal, abaixo do mínimo ou acima do máximo. O usuário também pode injetar uma temperatura por meio da operação \cod{write}, o que permite provocar alertas de forma controlada durante os testes. A Tabela~\ref{tab:requisitos} relaciona cada requisito ao recurso do módulo que o atende e indica a figura da Seção~\ref{sec:resultados} em que ele foi verificado.
+
+\begin{table}[!htbp]
+\centering
+\caption{Requisitos do enunciado e recursos do módulo que os atendem}
+\label{tab:requisitos}
+\footnotesize
+\begin{tabularx}{\textwidth}{clX}
+\toprule
+\textbf{Nº} & \textbf{Requisito} & \textbf{Recurso implementado e verificação} \\
+\midrule
+1  & Módulo carregável    & \cod{vtemp.ko}, carregado com \cod{insmod} (Figura~\ref{fig:carga}) \\
+2  & Interface \cod{/proc} & \cod{status}, \cod{stats}, \cod{history} e \cod{config} em \cod{/proc/vtemp} (Figuras~\ref{fig:proc} e \ref{fig:config}) \\
+3  & Arquivo em \cod{/dev} & \cod{/dev/vtemp}, criado pelo \textit{udev} a partir da classe \cod{vtemp} (Figura~\ref{fig:carga}) \\
+4  & Operações de arquivo & \cod{open}, \cod{release}, \cod{read} e \cod{write} (Figuras~\ref{fig:leitura} e \ref{fig:injecao}) \\
+5  & Comandos \cod{ioctl} & seis comandos, descritos na Tabela~\ref{tab:ioctl} (Figuras~\ref{fig:leitura} e \ref{fig:config}) \\
+6  & Programa de usuário  & \cod{vtemp\_cli} e \cod{vtemp\_stress} (Figuras~\ref{fig:leitura} a \ref{fig:estresse}) \\
+7  & Concorrência         & \textit{mutex}, \textit{workqueue} e fila de espera (Figuras~\ref{fig:alertas} e \ref{fig:estresse}) \\
+8  & Erros e validação    & códigos \cod{EPERM}, \cod{EINVAL}, \cod{ERANGE} e outros (Figuras~\ref{fig:config} e \ref{fig:erros}) \\
+9  & Estatísticas         & \cod{/proc/vtemp/stats} (Figura~\ref{fig:stats}) \\
+10 & Remoção limpa        & \cod{rmmod} sem recursos residuais (Figura~\ref{fig:remocao}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Métodos}
+\label{sec:metodos}
+
+Esta seção reúne a base teórica utilizada no desenvolvimento, os materiais empregados, a organização do código e o modo como o módulo foi testado, de modo que o experimento possa ser reproduzido.
+
+\subsection{Fundamentação teórica}
+\label{sec:fundamentacao}
+
+\subsubsection{Módulos carregáveis e dispositivos de caractere}
+
+Um módulo carregável é um arquivo objeto (\cod{.ko}) que o kernel incorpora ao próprio código durante a execução. Ao ser carregado com \cod{insmod}, o kernel executa a função registrada com \cod{module\_init}, que deve alocar os recursos do módulo e registrá-los nos subsistemas apropriados; ao ser removido com \cod{rmmod}, executa a função registrada com \cod{module\_exit}, que deve desfazer tudo o que a inicialização fez \cite{corbet2005,lkmpg}. Como o módulo executa com os mesmos privilégios do restante do kernel, um recurso esquecido ou um ponteiro inválido não ficam restritos a um processo e podem comprometer o sistema inteiro.
+
+Os dispositivos de caractere são acessados como uma sequência de bytes, por meio das chamadas de sistema comuns de arquivos. Cada dispositivo é identificado por um par de números, o \textit{major}, que associa o dispositivo ao seu driver, e o \textit{minor}, que distingue instâncias de um mesmo driver. O driver obtém esses números com \cod{alloc\_chrdev\_region}, associa a eles uma estrutura \cod{file\_operations} por meio de uma \cod{struct cdev} e, ao registrar uma classe e um dispositivo no modelo de dispositivos do kernel, permite que o serviço \textit{udev} crie automaticamente o arquivo correspondente em \cod{/dev} \cite{corbet2005}. A estrutura \cod{file\_operations} é uma tabela de ponteiros para funções, consultada pelo sistema de arquivos virtual a cada chamada de sistema feita sobre o arquivo.
+
+O kernel e os processos de usuário ocupam espaços de endereçamento distintos, e um ponteiro recebido de um processo não pode ser desreferenciado diretamente pelo kernel, já que pode apontar para uma região inválida ou não mapeada. As funções \cod{copy\_to\_user} e \cod{copy\_from\_user} realizam a cópia verificando cada acesso e retornam a quantidade de bytes que não puderam ser copiados, o que permite ao driver responder com o erro \cod{EFAULT} em vez de provocar uma falha no kernel \cite{love2010}.
+
+\subsubsection{Comandos ioctl e o sistema de arquivos proc}
+
+A chamada \cod{ioctl} transporta operações de controle que não se encaixam no modelo de leitura e escrita, como alterar uma configuração do dispositivo. Cada comando é um número de 32 bits montado pelas macros \cod{\_IO}, \cod{\_IOR}, \cod{\_IOW} e \cod{\_IOWR}, que codificam o sentido da transferência, um número mágico próprio do driver, o número do comando e o tamanho do argumento. Essa codificação reduz o risco de um comando destinado a outro driver ser interpretado por engano, e o valor de retorno \cod{ENOTTY} é a resposta padronizada para um comando desconhecido \cite{kdoc-ioctl}.
+
+O \cod{procfs} é um sistema de arquivos virtual cujo conteúdo é gerado pelo kernel no momento da leitura. A interface \cod{seq\_file} simplifica a produção desse conteúdo, pois o driver apenas escreve o texto em uma função de exibição e o kernel se encarrega dos \textit{buffers}, dos deslocamentos e das leituras parciais \cite{kdoc-seqfile}. Para arquivos pequenos, a função \cod{single\_open} associa o arquivo a uma única função que gera todo o texto de uma vez.
+
+\subsubsection{Concorrência no kernel}
+
+Um driver pode ser executado ao mesmo tempo por vários processos, em núcleos diferentes, e também por tarefas internas do próprio kernel, de modo que qualquer dado compartilhado precisa de proteção para evitar condições de corrida \cite{silberschatz2015}. O kernel oferece dois mecanismos principais de exclusão mútua. O \textit{spinlock} mantém a CPU em espera ativa e pode ser usado em contexto de interrupção, onde não é permitido dormir, enquanto o \textit{mutex} coloca a tarefa para dormir quando o recurso está ocupado e só pode ser usado em contexto de processo \cite{love2010,kdoc-mutex}.
+
+Para executar uma tarefa no futuro, o kernel dispõe de temporizadores, cujas funções executam em contexto de interrupção de software, e de \textit{workqueues}, cujas funções são executadas por \textit{threads} do kernel e, portanto, em contexto de processo. A variante \cod{delayed\_work} combina as duas ideias, pois agenda um trabalho para ser executado por uma \textit{workqueue} após um atraso medido em \textit{jiffies}, a unidade de tempo do relógio do kernel \cite{kdoc-workqueue}. Por fim, as filas de espera (\textit{wait queues}) permitem que um processo durma até que uma condição se torne verdadeira, sendo acordado explicitamente por quem altera essa condição, o que evita a espera ativa \cite{corbet2005}.
+
+\subsection{Materiais}
+\label{sec:materiais}
+
+O desenvolvimento e os testes utilizaram os seguintes materiais:
+
+\begin{itemize}
+	\item \textbf{Computador hospedeiro}: Dell G15 5530, processador Intel Core i5-13450HX, 16 GB de RAM, Windows 11 Pro (versão 10.0.26300);
+	\item \textbf{Virtualizador}: Oracle VirtualBox 7.1.4 r165100 \cite{virtualbox};
+	\item \textbf{Máquina virtual}: 4 CPUs virtuais, 4 GB de RAM, disco de 10 GB, controladora gráfica VMSVGA e rede NAT com redirecionamento da porta 2222 do hospedeiro para a porta 22 da máquina virtual;
+	\item \textbf{Sistema convidado}: Ubuntu 24.04.5 LTS, a partir da imagem oficial \path{ubuntu-24.04-server-cloudimg-amd64.ova} \cite{ubuntu-cloud}, com kernel 6.8.0-147-generic;
+	\item \textbf{Ferramentas de compilação}: GCC 13.3.0, GNU Make 4.3 e o pacote \path{linux-headers-6.8.0-147-generic};
+	\item \textbf{Ambiente auxiliar de desenvolvimento}: WSL 2 com Ubuntu 24.04 e kernel 6.6.114.1, compilado a partir do código-fonte \cod{WSL2-Linux-Kernel} da Microsoft;
+	\item \textbf{Controle de versão}: Git e GitHub \cite{repositorio}.
+\end{itemize}
+
+A Figura~\ref{fig:ambiente} confirma, dentro da máquina virtual, as versões do sistema, do kernel e do compilador, os recursos de processamento e memória e a organização dos arquivos do projeto.
+
+\captura{fig01_ambiente.png}{Versões do ambiente e estrutura de diretórios do projeto na máquina virtual}{fig:ambiente}
+
+\subsection{Arquitetura da solução}
+\label{sec:arquitetura}
+
+O código foi dividido em três arquivos do módulo, dois cabeçalhos e dois programas de usuário, conforme a Tabela~\ref{tab:arquivos}. O cabeçalho \cod{vtemp\_uapi.h} é incluído tanto pelo módulo quanto pelos programas, o que garante que os dois lados usem as mesmas estruturas e os mesmos números de comando \cod{ioctl}. As temperaturas são representadas por inteiros em miligraus Celsius, de modo que 24500 corresponde a 24,5~°C, porque o uso de ponto flutuante dentro do kernel é evitado.
+
+\begin{table}[!htbp]
+\centering
+\caption{Arquivos do projeto e suas responsabilidades}
+\label{tab:arquivos}
+\footnotesize
+\begin{tabularx}{\textwidth}{lrX}
+\toprule
+\textbf{Arquivo} & \textbf{Linhas} & \textbf{Responsabilidade} \\
+\midrule
+\cod{kernel/vtemp\_main.c}      & 381 & carga e remoção do módulo, registro do dispositivo e operações de arquivo \\
+\cod{kernel/vtemp\_core.c}      & 837 & lógica do sensor, histórico, estatísticas e comandos \cod{ioctl} \\
+\cod{kernel/vtemp\_proc.c}      & 503 & arquivos em \cod{/proc/vtemp} \\
+\cod{include/vtemp\_internal.h} & 153 & estruturas internas compartilhadas pelos arquivos do módulo \\
+\cod{include/vtemp\_uapi.h}     &  95 & estruturas e comandos compartilhados com o espaço de usuário \\
+\cod{user/vtemp\_cli.c}         & 844 & cliente de linha de comando \\
+\cod{user/vtemp\_stress.c}      & 683 & testes de estresse com múltiplas \textit{threads} \\
+\cod{scripts/demo.sh}           & 149 & demonstração completa, dividida em sete cenas \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A Figura~\ref{fig:arquitetura} mostra como essas partes se relacionam. Os programas de usuário e os comandos do \textit{shell} acessam o módulo por \cod{/dev/vtemp} ou por \cod{/proc/vtemp}, e as duas interfaces convergem para o núcleo do sensor, que concentra o estado compartilhado. A \textit{workqueue} do kernel produz as amostras automáticas, e cada nova amostra acorda os leitores que aguardam na fila de espera.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+	font=\footnotesize,
+	caixa/.style={draw, rounded corners=2pt, align=center, minimum height=1.0cm, inner sep=4pt},
+	seta/.style={-{Stealth[length=2.2mm]}, thick},
+	]
+	\node[caixa, minimum width=11.2cm] (user) at (0,0)
+		{\cod{vtemp\_cli}, \cod{vtemp\_stress} e comandos do \textit{shell} (\cod{cat}, \cod{echo}, \cod{tee})};
+	\node[caixa, minimum width=4.6cm] (dev)  at (-3.0,-2.3) {\cod{vtemp\_main.c}\\arquivo \cod{/dev/vtemp}};
+	\node[caixa, minimum width=4.6cm] (proc) at ( 3.0,-2.3) {\cod{vtemp\_proc.c}\\arquivos em \cod{/proc/vtemp}};
+	\node[caixa, minimum width=10.6cm] (core) at (0,-4.4)
+		{\cod{vtemp\_core.c}: estado do sensor, histórico circular, estatísticas\\e comandos \cod{ioctl}, protegidos pelo \textit{mutex} \cod{state\_lock}};
+	\node[caixa, minimum width=4.6cm] (wait) at (-3.0,-6.6) {fila de espera\\\cod{sample\_wq}};
+	\node[caixa, minimum width=4.6cm] (wq)   at ( 3.0,-6.6) {\textit{workqueue} do kernel\\\cod{delayed\_work}};
+
+	\draw[seta] (user.south -| dev)  -- node[right, align=left] {\cod{open}, \cod{read}, \cod{write},\\\cod{ioctl}, \cod{release}} (dev.north);
+	\draw[seta] (user.south -| proc) -- node[right, align=left] {\cod{read} e \cod{write}\\em texto} (proc.north);
+	\draw[seta] (dev.south)  -- (dev.south |- core.north);
+	\draw[seta] (proc.south) -- (proc.south |- core.north);
+	\draw[seta] (wq.north) -- node[right] {nova amostra a cada intervalo} (wq.north |- core.south);
+	\draw[seta] (core.south -| wait) -- node[right] {\cod{wake\_up}} (wait.north);
+	\draw[seta, dashed] (wait.west) -- ++(-0.7,0) |- node[pos=0.25, left, align=right] {acorda os\\leitores\\bloqueados\\em \cod{read}} (dev.west);
+
+	\begin{scope}[on background layer]
+		\node[draw, dashed, gray, fit=(user), inner sep=6pt] (fu) {};
+		\node[gray, anchor=south east] at (fu.north east) {espaço de usuário};
+		\node[draw, dashed, gray, fit=(dev)(proc)(core)(wait)(wq), inner sep=8pt] (fk) {};
+		\node[gray, anchor=north east] at (fk.south east) {kernel};
+	\end{scope}
+\end{tikzpicture}
+\caption{Arquitetura do driver \cod{vtemp} e fluxo das requisições}
+\label{fig:arquitetura}
+\end{figure}
+
+O estado global do sensor fica em uma única instância da estrutura \cod{vtemp\_dev}, que guarda a configuração, as estatísticas, a amostra atual e o histórico. O histórico é um vetor circular de 64 posições, no qual a amostra de número $n$ ocupa a posição $(n-1) \bmod 64$; quando o vetor está cheio, cada nova amostra sobrescreve a mais antiga. Além do estado global, cada abertura do dispositivo cria uma estrutura \cod{vtemp\_open\_file}, armazenada no campo \cod{private\_data} do arquivo aberto, que registra o modo de leitura escolhido e a posição do próximo dado a ser entregue àquele leitor. Com isso, dois processos podem ler o mesmo dispositivo em modos diferentes sem interferir um no outro.
+
+\subsection{Implementação}
+\label{sec:implementacao}
+
+\subsubsection{Carga e remoção do módulo}
+
+A função de inicialização executa seis passos em sequência: prepara o estado do sensor e agenda a primeira amostra, reserva um número de dispositivo, registra a estrutura \cod{cdev}, cria a classe \cod{vtemp} em \cod{/sys/class}, cria o dispositivo, o que leva o \textit{udev} a gerar \cod{/dev/vtemp}, e, por último, cria os arquivos em \cod{/proc/vtemp}. Se qualquer passo falhar, a execução salta para um rótulo de tratamento que desfaz apenas os passos já concluídos, em ordem inversa, conforme o padrão de tratamento de erros adotado no kernel \cite{corbet2005}. A função de remoção percorre o mesmo caminho de volta e, ao final, cancela o trabalho agendado e aguarda o término de uma eventual execução em andamento.
+
+A estrutura \cod{file\_operations}, apresentada no Código~\ref{lst:fops}, define o campo \cod{owner} como \cod{THIS\_MODULE}. Com isso, o kernel incrementa o contador de referências do módulo enquanto o arquivo estiver aberto e impede sua remoção nesse intervalo, o que elimina o risco de uma chamada de sistema ser direcionada a um código que já foi descarregado.
+
+\begin{lstlisting}[caption={Tabela de operações do dispositivo, em \cod{vtemp\_main.c}}, label={lst:fops}]
+static const struct file_operations vtemp_fops = {
+	.owner          = THIS_MODULE,
+	.open           = vtemp_open,
+	.release        = vtemp_release,
+	.read           = vtemp_read,
+	.write          = vtemp_write,
+	.unlocked_ioctl = vtemp_ioctl,
+	.llseek         = noop_llseek,
+};
+\end{lstlisting}
+
+\subsubsection{Operações de leitura e escrita}
+
+A operação \cod{read} funciona em dois modos. No modo padrão, chamado \textit{snapshot}, ela devolve a amostra atual em uma linha de texto e, na chamada seguinte, retorna zero, sinalizando fim de arquivo, o que faz com que \cod{cat /dev/vtemp} imprima uma linha e termine. Nos modos de fluxo contínuo, selecionados por \cod{ioctl}, cada chamada devolve a próxima amostra ainda não vista por aquele leitor; se não houver nenhuma, o processo dorme na fila de espera até que uma nova amostra seja publicada, como mostra o Código~\ref{lst:read}. A condição de espera consulta um contador atômico, \cod{published\_seq}, que pode ser lido sem o \textit{mutex}, e a espera é interrompível, de modo que um sinal como o \textit{Ctrl+C} encerra a leitura com \cod{ERESTARTSYS}. Quando o arquivo é aberto com \cod{O\_NONBLOCK}, o driver retorna \cod{EAGAIN} em vez de dormir.
+
+\begin{lstlisting}[caption={Espera por uma nova amostra no modo de fluxo contínuo, em \cod{vtemp\_read}}, label={lst:read}]
+/* Nada novo. Um leitor não bloqueante recebe EAGAIN em vez de dormir. */
+if (filp->f_flags & O_NONBLOCK)
+	return -EAGAIN;
+
+/* Dorme até published_seq passar do cursor deste leitor */
+if (wait_event_interruptible(vtemp_dev.sample_wq,
+		(u64)atomic64_read(&vtemp_dev.published_seq) > cur))
+	return -ERESTARTSYS;
+\end{lstlisting}
+
+A operação \cod{write} recebe uma temperatura em texto, como \cod{38.5}, limitada a 31 bytes. O texto é copiado com \cod{copy\_from\_user}, a quebra de linha final é descartada e o valor é convertido para miligraus por um analisador próprio, que aceita até três casas decimais e recusa qualquer caractere inesperado com \cod{EINVAL}. Valores fora da faixa de $-50$~°C a 150~°C são recusados com \cod{ERANGE}. Quando o valor é válido, ele é registrado como uma amostra de origem manual, sujeita à mesma classificação de alerta das amostras automáticas.
+
+\subsubsection{Comandos ioctl}
+
+Os seis comandos implementados estão listados na Tabela~\ref{tab:ioctl}. Os comandos que alteram o comportamento global do sensor exigem a capacidade \cod{CAP\_SYS\_ADMIN}, verificada com \cod{capable}, e respondem com \cod{EPERM} quando chamados por um usuário comum. Em todos os comandos que recebem dados, o argumento é copiado e validado antes de o \textit{mutex} ser adquirido, de modo que uma requisição inválida não altera nenhuma parte do estado.
+
+\begin{table}[!htbp]
+\centering
+\caption{Comandos \cod{ioctl} do driver, com número mágico \cod{'T'}}
+\label{tab:ioctl}
+\footnotesize
+\begin{tabularx}{\textwidth}{llcX}
+\toprule
+\textbf{Comando} & \textbf{Macro} & \textbf{Root} & \textbf{Função} \\
+\midrule
+\cod{VTEMP\_IOC\_SET\_INTERVAL} & \cod{\_IOW}  & sim & altera o intervalo de coleta, entre 100 ms e 60 s \\
+\cod{VTEMP\_IOC\_SET\_LIMITS}   & \cod{\_IOW}  & sim & altera os limites de alerta, exigindo mínimo menor que máximo \\
+\cod{VTEMP\_IOC\_GET\_CURRENT}  & \cod{\_IOR}  & não & devolve a amostra atual, o intervalo e o tamanho do histórico \\
+\cod{VTEMP\_IOC\_GET\_HISTORY}  & \cod{\_IOWR} & não & devolve as últimas $N$ amostras, da mais antiga para a mais recente \\
+\cod{VTEMP\_IOC\_SET\_STREAM}   & \cod{\_IOW}  & não & escolhe o modo de leitura do arquivo aberto (\textit{snapshot}, todas as amostras ou apenas alertas) \\
+\cod{VTEMP\_IOC\_RESET\_STATS}  & \cod{\_IO}   & sim & zera as estatísticas, preservando a contagem de arquivos abertos \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Interface em /proc}
+
+O diretório \cod{/proc/vtemp} contém quatro arquivos, todos gerados com \cod{seq\_file}. O arquivo \cod{status} mostra a amostra atual e a configuração, \cod{stats} mostra as estatísticas de uso, \cod{history} lista o histórico completo e \cod{config} exibe a configuração em pares \cod{chave=valor}. Este último também aceita escrita pelo administrador, como em \cod{interval\_ms=400 step\_mc=1200}. A escrita é aplicada de forma atômica: todos os pares são analisados e validados em uma cópia da configuração e, somente se todos forem válidos, a cópia substitui a configuração em uso, o que impede que uma linha parcialmente correta deixe o sensor em um estado intermediário.
+
+\subsubsection{Controle de concorrência}
+
+Todo o estado global é protegido por um único \textit{mutex}, \cod{state\_lock}. A versão inicial do módulo usava um temporizador do kernel e um \textit{spinlock}, já que a função do temporizador executa em contexto de interrupção de software, onde não é permitido dormir. A geração periódica foi então transferida para um \cod{delayed\_work}, cuja função executa em uma \textit{thread} do kernel. Como todos os caminhos que tocam o estado passaram a executar em contexto de processo, o \textit{spinlock} pôde ser substituído por um \textit{mutex}, o que simplificou o código e permitiu que as funções protegidas chamem rotinas que podem dormir.
+
+As regiões críticas foram mantidas curtas: o driver copia o que precisa sob o \textit{mutex} e realiza a formatação do texto, as cópias para o espaço de usuário e as mensagens no registro do kernel depois de liberá-lo. A remoção do módulo também exigiu atenção com a ordem das operações. A função de saída primeiro marca o sensor como desligado, sob o \textit{mutex}, e só depois chama \cod{cancel\_delayed\_work\_sync} já fora dele, pois a função do trabalho também adquire o mesmo \textit{mutex} e esperar por ela segurando-o resultaria em impasse.
+
+Durante os testes de estresse foi identificado um problema de inanição na geração automática. Cada alteração de intervalo reagendava a próxima amostra para o instante atual somado ao novo intervalo, e, como uma das \textit{threads} de teste alterava o intervalo a cada 10~ms, o prazo era empurrado para frente indefinidamente e nenhuma amostra automática chegava a ser gerada. A correção, apresentada no Código~\ref{lst:agenda}, passou a calcular o prazo a partir do instante da última amostra automática, guardado em \cod{last\_tick}, de modo que mudanças sucessivas de intervalo não adiam a coleta.
+
+\begin{lstlisting}[caption={Agendamento da próxima amostra automática, em \cod{vtemp\_core.c}}, label={lst:agenda}]
+void vtemp_schedule_next_sample_locked(void)
+{
+	unsigned long next = vtemp_dev.last_tick +
+			     msecs_to_jiffies(vtemp_dev.config.interval_ms);
+	unsigned long delay = time_after(next, jiffies) ? next - jiffies : 0;
+
+	/* mod_delayed_work substitui o prazo pendente, se houver um */
+	if (vtemp_dev.running && !vtemp_dev.shutting_down)
+		mod_delayed_work(system_wq, &vtemp_dev.sample_work, delay);
+}
+\end{lstlisting}
+
+\subsubsection{Programas de usuário}
+
+O programa \cod{vtemp\_cli} oferece um comando para cada funcionalidade do driver, como \cod{read}, \cod{current}, \cod{history}, \cod{inject}, \cod{interval}, \cod{limits}, \cod{reset-stats}, \cod{monitor} e \cod{alerts}, além de um menu interativo. Os erros devolvidos pelo kernel são traduzidos para mensagens em português. O programa \cod{vtemp\_stress} usa a biblioteca POSIX Threads para executar três cenários concorrentes e, ao final de cada um, compara os contadores publicados pelo kernel com o número exato de operações realizadas. No cenário \textit{writers}, oito \textit{threads} sincronizadas por uma barreira escrevem 50 temperaturas cada; no cenário \textit{mixed}, quatro leitoras, duas escritoras e duas reconfiguradoras executam simultaneamente por dois segundos, enquanto as leitoras verificam se os limites e a ordem do histórico permanecem consistentes; no cenário \textit{monitors}, quatro \textit{threads} dormem em \cod{read}, duas em cada modo de fluxo, e devem receber exatamente as amostras que seu modo permite.
+
+\subsection{Procedimentos de teste}
+\label{sec:procedimentos}
+
+Durante o desenvolvimento, o módulo foi compilado e testado no WSL 2. Como o kernel do WSL não acompanha os cabeçalhos de compilação, foi necessário obter o código-fonte correspondente à versão em uso e prepará-lo com \cod{make modules\_prepare}; na ausência do arquivo \cod{Module.symvers}, a compilação exigiu a variável \cod{KBUILD\_MODPOST\_WARN=1}. Para os resultados apresentados neste relatório, optou-se por uma máquina virtual com uma distribuição convencional, na qual os cabeçalhos são instalados pelo gerenciador de pacotes e o ambiente é mais fácil de reproduzir.
+
+A máquina virtual foi criada pela importação da imagem OVA oficial do Ubuntu 24.04 no VirtualBox, com o comando \cod{VBoxManage import}, depois de conferido o resumo SHA-256 da imagem. A configuração inicial do sistema foi feita pelo \textit{cloud-init}, a partir de um disco ISO anexado à máquina, que criou o usuário, instalou a chave SSH, os pacotes \cod{build-essential} e \cod{linux-headers}, ativou o login automático no primeiro terminal e configurou a resolução de vídeo de 1920$\times$1080 com a fonte Terminus de 12$\times$24 pixels. O código foi copiado para a máquina virtual por SSH, e os passos executados foram os seguintes:
+
+\begin{enumerate}
+	\item compilação do módulo e dos programas com \cod{make};
+	\item carga do módulo com \cod{sudo insmod vtemp.ko} e liberação de acesso com \cod{chmod 666 /dev/vtemp};
+	\item leitura do dispositivo e consulta aos arquivos de \cod{/proc/vtemp};
+	\item alteração da configuração por \cod{ioctl} e por \cod{/proc/vtemp/config}, com e sem privilégio;
+	\item injeção de temperaturas fora dos limites e monitoramento contínuo de amostras e de alertas;
+	\item envio de parâmetros inválidos para verificar o tratamento de erros;
+	\item execução de \cod{sudo ./user/vtemp\_stress all} e consulta às estatísticas;
+	\item tentativa de remoção com o dispositivo aberto, seguida da remoção definitiva com \cod{rmmod}.
+\end{enumerate}
+
+Antes das capturas, o \textit{script} \cod{scripts/demo.sh}, que encadeia esses mesmos passos e interrompe a execução na primeira falha, foi executado de ponta a ponta na máquina virtual e terminou com código de saída zero. As capturas de tela foram obtidas diretamente do console da máquina virtual com o comando \cod{VBoxManage controlvm screenshotpng} e recortadas com a mesma largura, para que o texto mantenha o mesmo tamanho em todas as figuras.
+
+\section{Resultados}
+\label{sec:resultados}
+
+Esta seção apresenta a execução dos procedimentos descritos na Seção~\ref{sec:procedimentos}, na mesma ordem, e discute ao final os problemas encontrados e as limitações da solução.
+
+\subsection{Compilação e carga do módulo}
+
+A Figura~\ref{fig:compilacao} mostra a compilação. O \cod{Makefile} invoca o sistema de compilação do kernel (Kbuild) para gerar \cod{vtemp.ko} a partir dos três arquivos-fonte e, em seguida, compila os dois programas de usuário com as opções \cod{-Wall -Wextra -Werror}, de modo que qualquer aviso nos programas interromperia a compilação. O único aviso exibido é emitido pelo próprio Kbuild e indica que a revisão do pacote do GCC instalado (\cod{\textasciitilde 24.04.2}) difere daquela usada para compilar o kernel (\cod{\textasciitilde 24.04.1}). Como a versão do compilador é a mesma, 13.3.0, a diferença não afeta a compatibilidade binária do módulo. A mensagem sobre o BTF também é esperada, pois a imagem não inclui o arquivo \cod{vmlinux} necessário para gerar essas informações de depuração.
+
+\captura{fig02_compilacao.png}{Compilação do módulo e dos programas de usuário}{fig:compilacao}
+
+Na Figura~\ref{fig:carga}, o módulo é carregado e aparece na listagem do \cod{lsmod} com contador de uso zero. O arquivo \cod{/dev/vtemp} é um dispositivo de caractere, indicado pela letra \cod{c}, com \textit{major} 241, atribuído dinamicamente, e \textit{minor} 0. Também foram criados os quatro arquivos de \cod{/proc/vtemp}, com permissão de escrita apenas para o administrador no arquivo \cod{config}, e a classe \cod{vtemp} em \cod{/sys/class}. A última linha mostra a mensagem registrada pela função de inicialização no \textit{log} do kernel.
+
+\captura{fig03_carga.png}{Carga do módulo e recursos criados em /dev, /proc e /sys}{fig:carga}
+
+\subsection{Leitura do sensor e interface em /proc}
+
+A Figura~\ref{fig:leitura} exercita as três formas de leitura. O comando \cod{cat} usa a operação \cod{read} no modo \textit{snapshot} e imprime uma única linha, o comando \cod{current} obtém a mesma informação como estrutura binária por meio de \cod{VTEMP\_IOC\_GET\_CURRENT}, e o comando \cod{history} recebe as oito amostras mais recentes por \cod{VTEMP\_IOC\_GET\_HISTORY}. Os números de sequência são consecutivos, a origem de todas as amostras é automática e a temperatura oscila em torno de 24~°C, como esperado para o passeio aleatório com retorno à temperatura ambiente implementado no módulo. O espaçamento entre amostras ficou próximo de 1,02~s para um intervalo configurado de 1000~ms, diferença discutida na Seção~\ref{sec:discussao}.
+
+\captura{fig04_leitura.png}{Leitura do sensor por read() e pelos comandos ioctl de consulta}{fig:leitura}
+
+A Figura~\ref{fig:proc} apresenta os arquivos \cod{status} e \cod{config}. O primeiro reúne a amostra atual, os limites, o passo máximo de variação, a ocupação do histórico e o número de arquivos abertos, enquanto o segundo exibe a configuração no mesmo formato aceito para escrita.
+
+\captura{fig05_proc.png}{Consulta aos arquivos status e config em /proc/vtemp}{fig:proc}
+
+\subsection{Configuração e controle de privilégio}
+
+Na Figura~\ref{fig:config}, a primeira tentativa de alterar o intervalo é feita por um usuário comum e é recusada pelo driver com \cod{EPERM}, que o cliente traduz para uma mensagem explicativa. Executado com \cod{sudo}, o mesmo comando é aceito, assim como a alteração dos limites. Em seguida, o arquivo \cod{/proc/vtemp/config} recebe dois pares em uma única escrita, e a leitura posterior confirma que ambos foram aplicados e que os demais campos permaneceram inalterados.
+
+\captura{fig06_config.png}{Recusa de configuração sem privilégio e alteração por ioctl e por /proc}{fig:config}
+
+\subsection{Injeção manual, alertas e monitoramento}
+
+A Figura~\ref{fig:injecao} mostra a injeção de 38,5~°C e de 10,0~°C pela operação \cod{write}. A primeira amostra foi classificada como \cod{ALERT\_HIGH} e a segunda como \cod{ALERT\_LOW}, ambas com origem manual, e as duas geraram avisos no \textit{log} do kernel com o número de sequência correspondente. O filtro aplicado ao \cod{dmesg} seleciona apenas os valores injetados, porque as amostras automáticas seguintes partem da última temperatura registrada e, por isso, também permaneceram abaixo do limite mínimo por alguns ciclos, até a temperatura retornar à faixa normal.
+
+\captura{fig07_injecao.png}{Injeção de temperaturas fora dos limites e alertas registrados no log do kernel}{fig:injecao}
+
+O monitoramento contínuo aparece na Figura~\ref{fig:monitor}. O cliente seleciona o modo de fluxo com \cod{VTEMP\_IOC\_SET\_STREAM} e passa a chamar \cod{read} em laço, recebendo uma linha a cada amostra produzida pela \textit{workqueue}. O comando \cod{timeout} envia \cod{SIGINT} após três segundos; o processo, que estava dormindo dentro do driver, é acordado pelo sinal, e o cliente encerra o monitoramento normalmente.
+
+\captura{fig09_monitor.png}{Monitoramento contínuo encerrado por sinal}{fig:monitor}
+
+A Figura~\ref{fig:alertas} mostra o modo que entrega apenas alertas. Enquanto o monitor aguardava, outra sessão injetou, por SSH, a sequência 45,0~°C, 24,0~°C, 5,0~°C e 24,0~°C. O monitor recebeu as amostras manuais com alerta e as automáticas que as sucederam, também fora dos limites, e não recebeu nenhuma amostra normal, o que se observa pelos saltos nos números de sequência, de \#156 para \#161. O resultado confirma que a filtragem ocorre no kernel, por leitor, e que a fila de espera acorda o processo apenas quando há dados para entregar.
+
+\captura{fig10_alertas.png}{Monitoramento apenas de alertas, com injeções feitas por outra sessão}{fig:alertas}
+
+\subsection{Tratamento de erros}
+
+A Figura~\ref{fig:erros} reúne as verificações de parâmetros. Um intervalo de 50~ms, abaixo do mínimo de 100~ms, e limites invertidos são recusados com \cod{EINVAL}; a escrita do texto \cod{abc} no dispositivo é recusada com \cod{EINVAL}, e a de \cod{999.0}, com \cod{ERANGE}, que o \textit{shell} exibe como \textit{Numerical result out of range}. A escrita de um limite mínimo maior que o máximo vigente em \cod{/proc/vtemp/config} também é recusada, sem alterar a configuração, e o cliente rejeita uma quantidade de amostras inválida antes mesmo de chamar o driver.
+
+\captura{fig08_erros.png}{Rejeição de parâmetros inválidos pelo driver e pelo cliente}{fig:erros}
+
+\subsection{Concorrência e estatísticas}
+
+O resultado do programa de estresse está na Figura~\ref{fig:estresse}. No cenário \textit{writers}, as 400 escritas concorrentes resultaram em exatamente 400 amostras manuais e 400 operações de escrita, com 136 alertas de cada tipo, que é o valor esperado, já que cada \textit{thread} escreve dezessete vezes uma temperatura alta e dezessete vezes uma baixa. Nenhuma amostra automática foi contada nesse cenário porque as escritas terminaram antes de vencer o primeiro intervalo de 100~ms. No cenário \textit{mixed}, foram realizadas 1335 leituras, 673 escritas e 366 reconfigurações sem nenhuma inconsistência detectada, e, no cenário \textit{monitors}, cada monitor recebeu exatamente o número de amostras previsto para o seu modo.
+
+\captura{fig11_estresse.png}{Execução dos três cenários do teste de estresse}{fig:estresse}
+
+A Figura~\ref{fig:stats} mostra as estatísticas logo após o teste. Como o cenário \textit{writers} zera as estatísticas no início, os valores refletem apenas a execução do programa de estresse, e é possível conferi-los com os números da Figura~\ref{fig:estresse}. As 1088 amostras manuais correspondem às 400 do primeiro cenário, às 673 do segundo e às 15 do terceiro, e coincidem com as 1088 operações de escrita; os 141 alertas de cada tipo correspondem aos 136 do primeiro cenário mais os 5 do terceiro; e o total de 1111 amostras é a soma das amostras manuais com as 23 automáticas. A coincidência exata desses números mostra que nenhuma atualização foi perdida mesmo com várias \textit{threads} disputando o mesmo estado.
+
+\captura{fig12_stats.png}{Estatísticas acumuladas após o teste de estresse e final do histórico}{fig:stats}
+
+\subsection{Remoção do módulo}
+
+Na Figura~\ref{fig:remocao}, um processo em segundo plano mantém \cod{/dev/vtemp} aberto. Nesse estado o \cod{lsmod} indica contador de uso igual a 2, porque a abertura de um dispositivo de caractere obtém uma referência ao módulo pela estrutura \cod{cdev} e outra pela tabela \cod{file\_operations}, ambas com dono \cod{THIS\_MODULE}. A tentativa de remoção é recusada com a mensagem \textit{Module vtemp is in use}. Depois que o processo termina, o módulo é removido, os arquivos \cod{/dev/vtemp} e \cod{/proc/vtemp} deixam de existir e o \textit{log} registra a mensagem de descarregamento. O primeiro par de mensagens de carga e descarga corresponde à execução do \cod{demo.sh}, feita antes das capturas.
+
+\captura{fig13_remocao.png}{Recusa de remoção com o dispositivo em uso e remoção completa do módulo}{fig:remocao}
+
+\subsection{Discussão}
+\label{sec:discussao}
+
+O espaçamento de aproximadamente 1,02~s entre amostras automáticas, observado na Figura~\ref{fig:leitura}, decorre de dois fatores. O primeiro é que o prazo da próxima amostra é calculado a partir do instante em que a anterior foi registrada, de modo que o tempo de execução do trabalho se soma ao intervalo. O segundo é que o temporizador que sustenta o \cod{delayed\_work} é tratado pela estrutura de temporizadores do kernel, que agrupa prazos longos com granularidade maior para reduzir o custo de gerenciamento, além da latência adicional do ambiente virtualizado. Para um sensor de temperatura, essa diferença é irrelevante, e o \textit{timestamp} de cada amostra registra o instante real da leitura.
+
+Ao carregar o módulo, o kernel registra as mensagens \textit{loading out-of-tree module taints kernel} e \textit{module verification failed}, que indicam que o módulo foi compilado fora da árvore oficial e não possui assinatura digital. Essas mensagens são esperadas em módulos acadêmicos e não impedem o funcionamento, mas um sistema com \textit{Secure Boot} ativo recusaria a carga, situação que exigiria assinar o módulo com uma chave registrada no sistema.
+
+O problema de inanição descrito na Seção~\ref{sec:implementacao} só apareceu sob a carga artificial do teste de estresse, o que mostra a importância de testes que verifiquem contadores exatos em vez de apenas a ausência de falhas. Antes da correção, o cenário \textit{mixed} terminava com zero amostras automáticas; depois dela, o mesmo cenário passou a produzir cerca de 19 amostras automáticas em dois segundos, ainda que o intervalo fosse alterado a cada 10~ms.
+
+A solução possui limitações conhecidas. O módulo cria uma única instância do dispositivo, o histórico é limitado a 64 amostras e um leitor de fluxo contínuo que fique para trás perde as amostras já sobrescritas, sendo reposicionado na mais antiga disponível. A operação \cod{read} também trunca a linha quando o \textit{buffer} do usuário é menor que ela, em vez de entregá-la em partes, e o driver não implementa a operação \cod{poll}, que permitiria usar o dispositivo com \cod{select} e \cod{epoll}. Nenhuma dessas limitações afeta os requisitos do trabalho, mas elas indicam pontos de extensão naturais.
+
+\section{Conclusão}
+\label{sec:conclusao}
+
+O objetivo do trabalho foi alcançado, uma vez que o módulo \cod{vtemp} atendeu aos dez requisitos do enunciado e todos foram verificados experimentalmente em uma máquina virtual com Ubuntu 24.04.5 LTS e kernel 6.8, conforme resumido na Tabela~\ref{tab:requisitos}. O driver é carregado e removido sem deixar recursos residuais, oferece interfaces em \cod{/dev} e em \cod{/proc}, implementa as quatro operações de arquivo e seis comandos \cod{ioctl}, valida todas as entradas vindas do espaço de usuário e mantém estatísticas cuja exatidão foi confirmada sob acesso concorrente.
+
+O desenvolvimento permitiu aplicar na prática conceitos estudados na disciplina, em especial a separação entre os espaços de usuário e de kernel, o controle de concorrência e a diferença entre os contextos de execução do kernel, que determinou a troca do temporizador e do \textit{spinlock} pela \textit{workqueue} e pelo \textit{mutex}. Entre as etapas de validação, o teste de estresse com verificação de contadores mostrou-se a mais valiosa, pois revelou um problema de inanição que os testes funcionais não detectavam.
+
+Como trabalhos futuros, o módulo poderia aceitar parâmetros na carga, como o intervalo inicial, implementar a operação \cod{poll} para integração com \cod{select} e \cod{epoll}, criar várias instâncias do dispositivo, uma por \textit{minor}, e expor a configuração também por atributos em \cod{/sys}.
+
+% ----------------------------------------------------------
+% ELEMENTOS PÓS-TEXTUAIS
+% ----------------------------------------------------------
+\postextual
+
+\renewcommand{\bibsection}{%
+\section{\bibname}
+\bibmark
+\prebibhook}
+
+\bibliography{referencias}
+
+\end{document}
