@@ -2,7 +2,9 @@
 
 Módulo carregável do núcleo Linux (`LKM`) desenvolvido para a disciplina **BCC5002 – Sistemas Operacionais** (UTFPR), implementando estritamente a **Sugestão 1 (Sensor virtual de temperatura)** e os **10 requisitos obrigatórios** do enunciado.
 
-O driver simula um sensor de temperatura que gera leituras periódicas via `timer_list`, mantém histórico circular no kernel, verifica limites mínimo e máximo emitindo alertas, expõe o dispositivo `/dev/vtemp` (com leitura snapshot, escrita manual e streaming bloqueante por `wait_queue`) e disponibiliza telemetria/configuração dinâmica em `/proc/vtemp/`.
+O driver simula um sensor de temperatura que gera leituras periódicas via `delayed_work` (workqueue), mantém histórico circular no kernel, verifica limites mínimo e máximo emitindo alertas, expõe o dispositivo `/dev/vtemp` (com leitura snapshot, escrita manual e streaming bloqueante por `wait_queue`) e disponibiliza telemetria/configuração dinâmica em `/proc/vtemp/`.
+
+**Autores:** Victor Hugo Brito Silva e Lucas Ricieri Siquinelli Pereira
 
 ---
 
@@ -13,10 +15,10 @@ virtual-temperature/
 ├── Makefile                          # Kbuild (vtemp.ko) + clientes user-space
 ├── include/
 │   ├── vtemp_uapi.h                  # Contrato público ioctl/structs (kernel <-> user)
-│   └── vtemp_internal.h              # Structs internas, locks e wrappers de compatibilidade
+│   └── vtemp_internal.h              # Structs internas, mutex e wrappers de compatibilidade
 ├── kernel/
 │   ├── vtemp_main.c                  # [Dev 1] init/exit, chrdev /dev/vtemp, fops, wait_queue
-│   ├── vtemp_core.c                  # [Dev 2] timer_list, geração em m°C, alertas, ioctl
+│   ├── vtemp_core.c                  # [Dev 2] workqueue, geração em m°C, alertas, ioctl
 │   └── vtemp_proc.c                  # [Dev 1] /proc/vtemp/{status,config,stats,history}
 ├── user/
 │   ├── vtemp_cli.c                   # [Dev 1] Cliente C (CLI, monitor, alertas e menu)
