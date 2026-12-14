@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+#
+# Funcionalidade: demonstração completa do driver vtemp, dividida em 7
+#                 cenas. Compila e carrega o módulo, usa todas as
+#                 interfaces, roda o teste de concorrência e descarrega o
+#                 módulo. Para na primeira falha.
+# Autor(es):      Victor Hugo Brito Silva
+#                 Lucas Ricieri Siquinelli Pereira
+# Data:           14/12/2026
+#
+# Executar: sudo ./scripts/demo.sh [--pause]
+#           Com --pause espera ENTER entre as cenas.
+#
 set -euo pipefail
 
 PAUSE=0
@@ -19,6 +31,7 @@ CLI="./user/vtemp_cli"
 STRESS="./user/vtemp_stress"
 LOADED_BY_SCRIPT=0
 
+# Espera ENTER quando o script roda com --pause. Sem parâmetros.
 pause_step() {
 	if [[ "${PAUSE}" -eq 1 ]]; then
 		echo ""
@@ -26,6 +39,7 @@ pause_step() {
 	fi
 }
 
+# Mostra o título de uma cena entre duas linhas. $1 é o título.
 banner() {
 	echo ""
 	echo "============================================================"
@@ -33,6 +47,8 @@ banner() {
 	echo "============================================================"
 }
 
+# Roda na saída, mesmo depois de uma falha, e descarrega o módulo se
+# este script o carregou. Sem parâmetros.
 cleanup() {
 	if [[ "${LOADED_BY_SCRIPT}" -eq 1 ]] && lsmod | grep -q '^vtemp\b'; then
 		rmmod vtemp || true
